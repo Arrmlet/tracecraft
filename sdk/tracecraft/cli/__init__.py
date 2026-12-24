@@ -41,7 +41,9 @@ def cli(ctx):
         click.echo("    context        Review steps, decisions and revisions (--step/--json)")
         click.echo("    handoff        Read existing handoffs (list/show)")
         click.echo("    status         One-screen view: agents, steps, mail, sessions")
-        click.echo("    memory         Set and inspect versioned decisions and their history")
+        click.echo(
+            "    memory         Capture and recall decisions, inspect candidates and history"
+        )
         click.echo("    agents         Who's online?")
         click.echo("    send           Message an agent (or _broadcast for all)")
         click.echo("    inbox          Check your messages (--new = only since last read)")
