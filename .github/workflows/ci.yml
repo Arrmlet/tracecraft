@@ -25,10 +25,14 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Lint (ruff check)
-        run: ruff check sdk/
+        run: |
+          ruff check sdk/
+          ruff check --config sdk/pyproject.toml scripts/ examples/install_skill.py benchmarks/recovery_smoke.py benchmarks/capture_smoke.py benchmarks/memory_bench.py benchmarks/test_memory_bench.py
 
       - name: Check formatting (ruff format)
-        run: ruff format --check sdk/
+        run: |
+          ruff format --check sdk/
+          ruff format --check --config sdk/pyproject.toml scripts/ examples/install_skill.py benchmarks/recovery_smoke.py benchmarks/capture_smoke.py benchmarks/memory_bench.py benchmarks/test_memory_bench.py
 
   pytest:
     runs-on: ubuntu-latest
@@ -53,4 +57,17 @@ jobs:
           pip install -e ".[dev,huggingface]"
 
       - name: Run tests
-        run: pytest sdk/tests/ -v
+        run: pytest sdk/tests/ benchmarks/test_contention_bench.py benchmarks/test_memory_bench.py -v
+
+      - name: Verify local marketplace archive with a fresh wheel
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install build
+          python -m build sdk
+          python scripts/build_preview.py sdk/dist/*.whl dist/preview.zip
+          python -m zipfile -e dist/preview.zip dist/unpacked
+          python -m venv "$RUNNER_TEMP/verify"
+          cd dist/unpacked/tracecraft-*
+          "$RUNNER_TEMP/verify/bin/python" -m pip install ./*.whl
+          "$RUNNER_TEMP/verify/bin/python" -I scripts/verify_install.py
+          "$RUNNER_TEMP/verify/bin/python" -I benchmarks/capture_smoke.py
