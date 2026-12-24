@@ -11,6 +11,7 @@ from tracecraft.cli.mcp import mcp
 from tracecraft.demo import demo
 from tracecraft.cli.agents import agents
 from tracecraft.cli.messages import send, inbox
+from tracecraft.cli.task import task
 from tracecraft.cli.steps import claim, complete, step_status, wait_for
 from tracecraft.cli.artifacts import artifact
 from tracecraft.cli.session import session as session_group
@@ -55,6 +56,7 @@ def cli(ctx):
         click.echo("    complete       Mark step done + handoff note")
         click.echo("    step-status    Check step progress")
         click.echo("    wait-for       Block until steps complete")
+        click.echo("    task           Delegate, submit and independently review work")
         click.echo("    artifact       Share files (upload/download/list)")
         click.echo()
         click.echo("  \033[2mRun 'tracecraft <command> --help' for details.\033[0m")
@@ -68,6 +70,7 @@ cli.add_command(context)
 cli.add_command(handoff)
 cli.add_command(hooks)
 cli.add_command(memory)
+cli.add_command(task)
 cli.add_command(agents)
 cli.add_command(send)
 cli.add_command(inbox)
