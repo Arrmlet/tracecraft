@@ -1,0 +1,20 @@
+{
+  "name": "tracecraft-plugins",
+  "interface": {
+    "displayName": "Tracecraft"
+  },
+  "plugins": [
+    {
+      "name": "tracecraft",
+      "source": {
+        "source": "local",
+        "path": "./plugins/tracecraft"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

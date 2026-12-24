@@ -1,0 +1,352 @@
+"""Single-user, loopback-only UI. No external assets or ambient browser cookies."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import tempfile
+import webbrowser
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock
+
+import click
+
+from tracecraft import library, tasks, threads
+from tracecraft.knowledge import consolidate
+from tracecraft.store import get_store
+from tracecraft.validation import require
+
+
+def _evidence(data):
+    refs = data.get("evidence", [])
+    require(isinstance(refs, list), "Expected a list of evidence references.")
+    return refs
+
+
+def dispatch(store, cfg, data):
+    """Route an explicit set of operations. Never take storage paths or identity from JS."""
+    agent = cfg["agent_id"]
+    action = data["action"]
+    if action == "home":
+        try:
+            decisions, warnings = consolidate(store, overview=True)
+        except (click.ClickException, ValueError, TypeError, RecursionError):
+            decisions, warnings = (
+                [],
+                [
+                    {
+                        "key": "Memory",
+                        "reason": "Could not verify project memory. Refresh before resolving.",
+                    }
+                ],
+            )
+        summaries = threads.list_threads(store, agent, warnings=warnings)
+        return {
+            "agent": agent,
+            "backend": cfg.get("backend", "s3"),
+            "project": cfg["project"],
+            "threads": summaries,
+            "decisions": decisions,
+            "warnings": warnings,
+        }
+    if action == "show":
+        return threads.show(store, agent, data["id"])
+    if action == "create":
+        row = threads.create(
+            store,
+            cfg,
+            mode=data["mode"],
+            subject=data["subject"],
+            participants=data["participants"],
+            budget=data["budget"],
+            body=data["body"],
+            evidence=_evidence(data),
+        )
+        return threads.show(store, agent, row["id"])
+    if action == "reply":
+        threads.reply(
+            store, cfg, data["id"], head=data["head"], body=data["body"], evidence=_evidence(data)
+        )
+        return threads.show(store, agent, data["id"])
+    if action == "resolve":
+        return threads.resolve(
+            store,
+            cfg,
+            data["id"],
+            key=data["key"],
+            value=data["value"],
+            head=data["head"],
+            replace=data.get("replace", False),
+            version=data.get("version"),
+        )
+    if action == "impact":
+        return tasks.impact(store, data["key"])
+    if action == "index":
+        return library.index(store, cfg)
+    if action == "search":
+        return {"results": library.search(cfg, data["query"], limit=30)}
+    if action == "lookup":
+        return {"results": library.lookup(cfg, data["ref"], context=1)}
+    raise ValueError("Unknown workspace action")
+
+
+def make_server(store, cfg, port=0):
+    from tracecraft.workspace_ui import HTML, CSS, JS
+
+    token = secrets.token_urlsafe(32)
+    lock = Lock()
+    assets = {
+        "/": ("text/html", HTML),
+        "/app.js": ("text/javascript", JS),
+        "/style.css": ("text/css", CSS),
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(10)
+            super().setup()
+
+        def log_message(self, *args):
+            # No request logging, even for malformed paths.
+            pass
+
+        def _send(self, status, body, mime="application/json"):
+            raw = (json.dumps(body) if mime == "application/json" else body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", f"{mime}; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'self'; script-src 'self'; "
+                "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+                "base-uri 'none'; form-action 'none'",
+            )
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.headers.get("Host") != host or self.path not in assets:
+                return self._send(404, {"error": "Not found"})
+            mime, body = assets[self.path]
+            self._send(200, body, mime)
+
+        def do_POST(self):
+            if (
+                self.path != "/api"
+                or self.headers.get("Host") != host
+                or self.headers.get("Origin") != "http://" + host
+                or self.headers.get_content_type() != "application/json"
+                or not secrets.compare_digest(
+                    self.headers.get("X-Tracecraft", "").encode(), token.encode()
+                )
+            ):
+                return self._send(403, {"error": "Open the private URL printed by Tracecraft."})
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    return self._send(413, {"error": "Expected up to 64 KiB of JSON."})
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError
+                with lock:
+                    result = dispatch(store, cfg, data)
+            except click.ClickException as exc:
+                message = str(exc)
+                if message.startswith(("HF ", "S3 ", "Library operation failed", "Local ")):
+                    message = (
+                        "Storage unavailable. Check the project configuration and permissions."
+                    )
+                return self._send(409, {"error": message})
+            except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+                return self._send(400, {"error": "Invalid request or stored record."})
+            except Exception:
+                return self._send(
+                    500, {"error": "Could not verify storage. Refresh before retrying."}
+                )
+            self._send(200, result)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    host = f"127.0.0.1:{server.server_port}"
+    return server, f"http://{host}/#token={token}"
+
+
+def demo_project(root):
+    """Disposable synthetic threads with a local index scoped to this temporary tree."""
+    from tracecraft.local import Local
+    from tracecraft.mirror import upload_part
+    from tracecraft.records import finish
+
+    cfg = dict(
+        agent_id="alex",
+        project="Tracecraft demo",
+        backend="local",
+        bucket=str(root / "data"),
+        _demo_dir=root,
+    )
+    store = Local(cfg["bucket"], cfg["project"])
+    store.ensure_bucket()
+
+    def seed(name, mode, subject, body, evidence, replies, decision=None):
+        row = threads.create(
+            store,
+            cfg,
+            name=name,
+            mode=mode,
+            subject=subject,
+            body=body,
+            evidence=[evidence],
+            participants=[a for a, _, _ in replies],
+        )
+        for who, answer, ref in replies:
+            row = threads.reply(
+                store, dict(cfg, agent_id=who), name, body=answer, head=row["head"], evidence=[ref]
+            )
+        if decision:
+            threads.resolve(store, cfg, name, key=decision[0], value=decision[1], head=row["head"])
+
+    seed(
+        "retention",
+        "ask",
+        "How long do we keep raw sessions?",
+        "Which retention policy did we agree on for local archives?",
+        "docs/privacy.md",
+        [
+            (
+                "hermes",
+                "Session deletion stays under the user's control.",
+                "docs/privacy.md#retention",
+            )
+        ],
+        ("archive.retention", "Keep local sessions until the owner removes them."),
+    )
+    seed(
+        "review-api",
+        "review",
+        "Review the checkout contract",
+        "Check the currency unit before we update the client.",
+        "src/checkout.py",
+        [
+            (
+                "codex",
+                "The API expects cents. The old client still sends dollars.",
+                "tests/test_price.py",
+            )
+        ],
+        ("api.units", "Send integer cents for USD."),
+    )
+    seed(
+        "snapshots",
+        "ask",
+        "Recover a missing snapshot",
+        "Can we reconstruct last week's run from the committed parts?",
+        "sessions/run-42",
+        [("claude", "Part 3 is missing. We can recover the first two parts.", "log:recovery-42")],
+    )
+    seed(
+        "imports",
+        "review",
+        "Check transcript privacy",
+        "Review the proposed bulk import. Which fields should we exclude?",
+        "docs/imports.md",
+        [
+            (
+                "hermes",
+                "Constraint [import.scope]: Keep tool outputs out of the search index.",
+                "tests/test_import.py",
+            )
+        ],
+    )
+    seed(
+        "storage",
+        "discuss",
+        "Choosing a local search index",
+        "Should we use SQLite for full-text search? Check what happened in our last experiment before we decide.",
+        "notes/architecture.md",
+        [
+            (
+                "claude",
+                "Our first prototype hit write contention during concurrent imports. We kept the benchmark in the September archive.",
+                "session:claude-code/september#L2",
+            ),
+            (
+                "codex",
+                "I reran the import with one writer. Readers could still search while new messages arrived.",
+                "benchmarks/search.py",
+            ),
+            (
+                "hermes",
+                "Decision [search.index]: Use SQLite FTS5 for local search and keep the original transcripts in storage.",
+                "docs/storage.md",
+            ),
+        ],
+    )
+    # These are real records in a disposable store. Opening a citation or checking
+    # impact follows exactly the same code as in a configured workspace.
+    prefix = "sessions/claude-code/september/"
+    content = b"".join(
+        (json.dumps({"type": role, "message": {"role": role, "content": body}}) + "\n").encode()
+        for role, body in [
+            ("user", "Can we import several archives at once?"),
+            (
+                "assistant",
+                "The second SQLite writer timed out. Try one import queue and concurrent readers.",
+            ),
+        ]
+    )
+    part = upload_part(store, prefix, 0, content)
+    store.put_json(
+        prefix + "meta.json",
+        dict(
+            harness="claude-code",
+            session_id="september",
+            parts=[dict(part, cursor_range=[0, len(content)])],
+        ),
+    )
+    finish(
+        store,
+        "checkout",
+        "codex",
+        state="complete",
+        note="Amounts now use cents.",
+        next_agent="claude",
+        next_action="Review the client.",
+        memory_keys=["api.units"],
+    )
+    library.index(store, cfg)
+    return store, cfg
+
+
+@click.command()
+@click.option("--demo", is_flag=True, help="Use disposable examples without loading any profiles.")
+@click.option(
+    "--port",
+    type=click.IntRange(0, 65535),
+    default=0,
+    help="Loopback port. Default picks an available port.",
+)
+@click.option("--open", "launch", is_flag=True, help="Open the private URL in your browser.")
+def workspace(demo, port, launch):
+    """Browse a project, search local history, participate and confirm decisions."""
+    with ExitStack() as stack:
+        if demo:
+            tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="tracecraft-workspace-"))
+            store, cfg = demo_project(Path(tmp))
+            click.echo("Synthetic demo. Changes disappear when the server stops.")
+        else:
+            store, cfg = get_store()
+        server, url = make_server(store, cfg, port)
+        stack.enter_context(server)
+        click.echo("Private workspace link grants project access. Keep it local. Ctrl+C to stop.")
+        click.echo(url)
+        if launch:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

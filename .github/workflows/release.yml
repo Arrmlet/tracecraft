@@ -45,6 +45,9 @@ jobs:
           python -m venv /tmp/verify
           /tmp/verify/bin/pip install dist/*.whl
           /tmp/verify/bin/tracecraft --version
+          cd ..
+          python scripts/build_preview.py sdk/dist/*.whl "$RUNNER_TEMP/tracecraft-preview.zip"
+          /tmp/verify/bin/python -I scripts/verify_install.py
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

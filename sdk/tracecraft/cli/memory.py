@@ -5,20 +5,71 @@ from pathlib import Path
 
 import click
 
+from tracecraft.cli.knowledge import capture, recall_command
+from tracecraft.knowledge import candidates
 from tracecraft.protocol import direct_children
 from tracecraft.records import HISTORY_ROOT, checkout, history_prefix, memory_path, remember
+from tracecraft.replay import printable
 from tracecraft.store import get_store
+from tracecraft.tasks import impact
 
 
 @click.group()
 def memory():
-    """Maintain shared project decisions."""
+    """Capture, recall and maintain shared project decisions."""
+
+
+memory.add_command(capture)
+memory.add_command(recall_command)
 
 
 def _path_to_key(path):
     """Convert S3 path back to dot notation: memory/phase1/status.json -> phase1.status"""
     stripped = path.removeprefix("memory/").removesuffix(".json")
     return stripped.replace("/", ".")
+
+
+@memory.command("candidates")
+@click.argument("key")
+def show_candidates(key):
+    """Inspect competing evidence before resolving a key with memory set."""
+    memory_path(key)
+    store, _ = get_store()
+    click.echo(json.dumps(candidates(store, key), indent=2))
+
+
+@memory.command("impact")
+@click.argument("key")
+@click.option("--json", "as_json", is_flag=True)
+def memory_impact(key, as_json):
+    """List linked handoffs, latest task submissions and downstream dependencies.
+
+    Scans project task histories and handoffs without updating or claiming work.
+    Review flags reflect changes to this key only.
+    """
+    store, _ = get_store()
+    report = impact(store, key)
+    if as_json:
+        click.echo(json.dumps(report, indent=2))
+        return
+    click.echo(printable(f"{key} = {report.get('value', '—')}  [{report['state']}]"))
+    if report.get("source"):
+        click.echo(printable(f"Source  {report['source']}"))
+    for row in report["tasks"]:
+        fields = ["Task", row["task"], row["status"], row["relation"]]
+        if row["pin"]:
+            fields.append("pin=" + row["pin"])
+        if row["via"]:
+            fields.append("via=" + ",".join(row["via"]))
+        if row["needs_review"]:
+            fields.append("needs review")
+        click.echo("  ".join(fields))
+    for row in report["handoffs"]:
+        click.echo(printable(f"Handoff  {row['step']}  {row['status']}  pin={row['pin']}"))
+    for row in report["warnings"]:
+        click.echo(printable(f"Skipped  {row['step']}  {', '.join(row['warnings'])}"))
+    if not report["tasks"] and not report["handoffs"]:
+        click.echo("No verified links found.")
 
 
 @memory.command("set")
