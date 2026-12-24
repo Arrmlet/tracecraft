@@ -12,6 +12,8 @@ from tracecraft.demo import demo
 from tracecraft.cli.agents import agents
 from tracecraft.cli.messages import send, inbox
 from tracecraft.cli.task import task
+from tracecraft.cli.thread import thread as thread_command
+from tracecraft.cli.workspace import workspace as workspace_command
 from tracecraft.cli.library import library as library_command
 from tracecraft.cli.steps import claim, complete, step_status, wait_for
 from tracecraft.cli.artifacts import artifact
@@ -52,7 +54,9 @@ def cli(ctx):
         click.echo(
             "    memory         Capture and recall decisions, inspect candidates and history"
         )
+        click.echo("    thread         Ask, review, discuss and save a confirmed decision")
         click.echo("    library        Index and search conversations or export Markdown")
+        click.echo("    workspace      Browse, reply and resolve in your browser (--demo)")
         click.echo("    agents         Who's online?")
         click.echo("    send           Message an agent (or _broadcast for all)")
         click.echo("    inbox          Check your messages (--new = only since last read)")
@@ -75,6 +79,8 @@ cli.add_command(handoff)
 cli.add_command(hooks)
 cli.add_command(memory)
 cli.add_command(task)
+cli.add_command(thread_command)
+cli.add_command(workspace_command)
 cli.add_command(library_command)
 cli.add_command(agents)
 cli.add_command(send)
