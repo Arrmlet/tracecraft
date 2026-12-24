@@ -6,11 +6,51 @@ from threading import Barrier
 
 import click
 import pytest
+from click.testing import CliRunner
 
+from tracecraft.cli import cli
 from tracecraft.local import Local
 from tracecraft.s3 import PreconditionFailed
+from tracecraft.store import get_store
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Local storage requires POSIX")
+
+
+def run(*args, agent=None):
+    env = {"TRACECRAFT_AGENT": agent} if agent else {}
+    result = CliRunner().invoke(cli, args, env=env)
+    assert result.exit_code == 0, result.output or result.exception
+    return result.output
+
+
+def test_init_and_two_clients(tmp_path, monkeypatch):
+    bucket = tmp_path.resolve() / "local bucket"
+    for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "HF_TOKEN"):
+        monkeypatch.setenv(key, "unused")
+    run(
+        "init",
+        "--backend",
+        "local",
+        "--bucket",
+        str(bucket),
+        "--project",
+        "shop",
+        "--agent",
+        "claude",
+    )
+    store, config = get_store()
+    assert config == dict(backend="local", bucket=str(bucket), project="shop", agent_id="claude")
+    assert store.path.stat().st_mode & 0o077 == 0
+    assert (store.path / "agents/claude.json").stat().st_mode & 0o077 == 0
+    run("memory", "set", "api.unit", "cents")
+    assert run("memory", "get", "api.unit", agent="codex").strip() == "cents"
+    run("claim", "api")
+    run("complete", "api", "--to", "codex", "--memory-key", "api.unit")
+    run("memory", "set", "api.unit", "dollars")
+    assert "changed_since_handoff" in run("handoff", "show", "api", "--json", agent="codex")
+    run("send", "codex", "check units")
+    assert "check units" in run("inbox", "--new", agent="codex")
+    assert "No new messages" in run("inbox", "--new", agent="codex")
 
 
 def test_concurrent_create_is_atomic(tmp_path):

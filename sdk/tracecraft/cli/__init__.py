@@ -3,8 +3,10 @@
 import click
 
 from tracecraft import __version__
+from tracecraft.cli.context import context, handoff
 from tracecraft.cli.init_cmd import init_cmd
 from tracecraft.cli.memory import memory
+from tracecraft.demo import demo
 from tracecraft.cli.agents import agents
 from tracecraft.cli.messages import send, inbox
 from tracecraft.cli.steps import claim, complete, step_status, wait_for
@@ -35,8 +37,11 @@ def cli(ctx):
         click.echo(
             "    session        Inspect and record sessions (local/mirror/list/show/replay/compact/stop)"
         )
+        click.echo("    demo           Recover synthetic work and race two clients offline")
+        click.echo("    context        Review steps, decisions and revisions (--step/--json)")
+        click.echo("    handoff        Read existing handoffs (list/show)")
         click.echo("    status         One-screen view: agents, steps, mail, sessions")
-        click.echo("    memory         Shared key-value state (set/get/list/history)")
+        click.echo("    memory         Set and inspect versioned decisions and their history")
         click.echo("    agents         Who's online?")
         click.echo("    send           Message an agent (or _broadcast for all)")
         click.echo("    inbox          Check your messages (--new = only since last read)")
@@ -51,6 +56,9 @@ def cli(ctx):
 
 
 cli.add_command(init_cmd, "init")
+cli.add_command(demo)
+cli.add_command(context)
+cli.add_command(handoff)
 cli.add_command(memory)
 cli.add_command(agents)
 cli.add_command(send)
