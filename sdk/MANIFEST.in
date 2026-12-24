@@ -1,0 +1,2 @@
+# Include the profile and network isolation fixture with the SDK tests.
+include tests/conftest.py

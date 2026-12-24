@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,8 +7,8 @@ name = "tracecraft-ai"
 version = "0.2.5"
 description = "The black box for AI agents — record coding-agent sessions and referee multi-agent coordination (atomic claims, mailboxes, shared memory, handoffs) in your own S3 / HuggingFace bucket. No server, no database."
 readme = "README.md"
-license = {text = "MIT"}
-requires-python = ">=3.10"
+license = "MIT"
+requires-python = ">=3.11"
 keywords = [
     "agents",
     "multi-agent",
@@ -24,9 +24,7 @@ classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -41,7 +39,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0",
-    "pytest-asyncio>=0.21.0",
+    "pytest-asyncio>=0.24.0",
     "pytest-cov>=4.0.0",
     # Pinned minor: unpinned ruff broke CI twice when new releases added rules
     # (0.15.20 -> 0.16.1). Bump deliberately, fixing new violations in the same PR.
@@ -67,8 +65,9 @@ include = ["tracecraft*"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
