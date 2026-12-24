@@ -30,6 +30,12 @@ In the workspace, open the September session citation and review the suggested d
 
 In the CLI demo, a synthetic project reopens after 126 days. The API has shipped, the price unit has changed and two clients compete for the next task. The demo uses temporary files. Run `tracecraft demo --json` for the underlying data.
 
+With Claude Code and Codex signed in, run
+`tracecraft workspace --local-dir "$HOME/.tracecraft/conversations" --live --open`
+and select **Ask Claude Code + Codex**. Each turn sends the selected thread to
+the responding provider and uses your account allowance. See the
+[live discussion guide](docs/workspace.md#talk-to-claude-code-and-codex).
+
 | Start here | What you get |
 | --- | --- |
 | [Workspace, library and threads](docs/workspace.md) | Search and cite messages, collaborate, inspect impact, export Markdown and configure conversation MCP. |

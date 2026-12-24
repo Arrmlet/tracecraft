@@ -1,4 +1,4 @@
-"""Offline workspace assets served directly by the loopback server."""
+"""Self-contained workspace assets served directly by the loopback server."""
 
 HTML = r"""<!doctype html>
 <html lang="en">
@@ -28,12 +28,14 @@ HTML = r"""<!doctype html>
   </div>
 </header>
 <div id="feedback" role="alert" hidden></div>
+<div id="backgroundRun" hidden></div>
 <div id="workspace">
   <aside>
     <div class="scope">
       <strong id="project">Loading project…</strong>
       <span id="backend" class="sub"></span>
     </div>
+    <button id="askBoth" data-icon="discuss" hidden>Ask Claude Code + Codex</button>
     <nav aria-label="Workspace">
       <button class="plain" id="threads" data-icon="threads" aria-pressed="true">Threads</button>
       <button class="plain" id="memory" data-icon="memory" aria-pressed="false" disabled>Memory</button>
@@ -56,6 +58,35 @@ HTML = r"""<!doctype html>
     </div>
   </main>
 </div>
+<dialog id="liveDialog" aria-labelledby="liveTitle">
+  <form autocomplete="off">
+    <h2 id="liveTitle">Ask Claude Code and Codex</h2>
+    <label id="question">What should they discuss?
+      <textarea name="question" rows="5" maxlength="2048" required autofocus
+                placeholder="Share a question, plan or idea…"></textarea>
+    </label>
+    <div id="continuing" hidden></div>
+    <div class="fields">
+      <label>First speaker
+        <select name="first">
+          <option value="claude">Claude Code</option>
+          <option value="codex">Codex</option>
+        </select>
+      </label>
+      <label>Agent turns
+        <select name="turns"></select>
+      </label>
+    </div>
+    <p id="turnOrder" class="sub"></p>
+    <p class="disclosure">Claude Code and Codex each receive the full thread on their turn,
+      including evidence references. Usage counts toward your signed-in accounts.</p>
+    <p role="alert"></p>
+    <div class="actions">
+      <button type="button" class="cancel">Cancel</button>
+      <button type="submit" class="primary" id="startLive">Start live discussion</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="newThread" aria-labelledby="newTitle">
   <form autocomplete="off">
     <h2 id="newTitle">New thread</h2>
@@ -206,6 +237,28 @@ kbd { margin-left: auto; border: 1px solid var(--edge); padding: 0 5px; border-r
 body[aria-busy] { cursor: progress; }
 body[aria-busy] #refresh { background: var(--active); }
 #feedback { background: var(--paper); padding: 8px 20px; }
+#askBoth { margin-bottom: 18px; min-height: 36px; }
+#backgroundRun {
+  display: flex; justify-content: center; align-items: center; gap: 12px;
+  padding: 4px 16px; border-block: 1px solid var(--edge); background: var(--paper);
+}
+#backgroundRun button { max-width: 75%; }
+#turnOrder { margin-top: -8px; }
+.disclosure { padding: 12px; background: var(--raised); border-radius: 8px; font-size: 13px; }
+.live {
+  flex: none; padding: 12px var(--pad); display: flex; align-items: center; gap: 12px;
+  background: var(--ground); border-bottom: 1px solid var(--edge);
+}
+.live button { margin-left: auto; flex: none; }
+.live strong { font-size: 14px; font-weight: 560; }
+.live .sub { display: block; }
+.stop { color: var(--error); }
+.stop::before { content: ""; width: 8px; height: 8px; border-radius: 1px; background: currentColor; }
+.speaker { color: var(--accent); }
+.speaker::before { content: '●'; font-size: 11px; margin-right: 7px; }
+.live .notice { max-height: 80px; overflow: auto; }
+.live-empty { width: min(100%, 540px); margin: auto; padding: var(--pad); }
+.live-empty p { margin-block: 12px 20px; }
 [role=alert] { color: var(--error); }
 [role=alert]:empty { display: none; }
 #refresh:disabled { color: var(--accent); }
@@ -354,6 +407,11 @@ label .sub { display: inline-block; font-weight: 400; }
   aside { padding: 0 var(--pad); }
   #filter { background: transparent; }
   #back { display: flex; flex: none; padding-left: var(--pad); align-self: flex-start; }
+  #askBoth { min-height: 44px; }
+  #askBoth:enabled { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .live { padding-block: 8px; }
+  .live strong { font-size: 13px; }
+  #backgroundRun { justify-content: space-between; }
   body:not(.reading) main, body.reading aside { display: none; }
   .scope { padding-left: 0; }
   .thread[aria-current=true] { background: transparent; }
@@ -384,7 +442,7 @@ const token = new URLSearchParams(location.hash.slice(1)).get('token');
 const narrow = matchMedia('(max-width: 700px)');
 const compact = matchMedia('(max-width: 1080px)');
 const drafts = new Map();
-let home, thread, memory = false, busy = false;
+let home, thread, memory = false, busy = false, epoch = 0;
 
 async function api(action, payload = {}) {
   if (!token) throw Error('Open the full workspace link printed by Tracecraft.');
@@ -401,6 +459,7 @@ async function api(action, payload = {}) {
 // Serialize navigation and writes so a late reply cannot replace a newer view.
 async function run(task, scope = null) {
   if (busy) return;
+  epoch++; // Discard any status poll started before this operation.
   busy = true;
   $('filter').disabled = true;
   const feedback = scope?.querySelector('[role=alert]') || $('feedback');
@@ -491,6 +550,129 @@ function mode(t) {
 function status(t) {
   return span({open:'Open', exhausted:'At limit', resolved:'Resolved'}[t.status], 'status ' + t.status);
 }
+
+// Only the explicit confirmation in the live dialog starts an agent.
+const providers = {claude: 'Claude Code', codex: 'Codex'};
+let job = null;
+function eligible(t) {
+  return home?.live && !home.demo && t?.owner === home.agent &&
+    !Object.hasOwn(providers, t.owner) && t.participants.includes('claude') && t.participants.includes('codex');
+}
+function running(state = job) {
+  return state?.status === 'running' || state?.status === 'stopping';
+}
+function blocked(t) {
+  return running() && job.id === t?.id;
+}
+function speaker(name) {
+  return name === 'you' ? 'You' : Object.hasOwn(providers, name) ? providers[name] : name;
+}
+function stopButton() {
+  const id = job.id;
+  const b = button('Stop', () => run(async () => {
+    b.disabled = true;
+    try {
+      job = await api('live_stop', {id});
+      if (!running() && thread?.id === id) await read(id, false);
+    } finally {
+      paintLive();
+    }
+  }), 'stop');
+  b.disabled = job.status === 'stopping';
+  return b;
+}
+function paintLive() {
+  const background = $('backgroundRun');
+  const offscreen = memory || job?.id !== thread?.id ||
+    (narrow.matches && !document.body.classList.contains('reading'));
+  background.hidden = !(running() && offscreen);
+  $('askBoth').disabled = running();
+  const current = blocked(thread);
+  if (!background.hidden) {
+    const id = job.id;
+    const found = home.threads.find(t => t.id === id);
+    const go = button('', () => run(() => read(id)), 'link', 'discuss');
+    go.append(span('Return to ' + (found?.subject || 'live discussion'), 'ellipsis'));
+    background.replaceChildren(go, stopButton());
+  }
+  const live = $('live');
+  if (!live) return;
+  const state = job?.id === thread.id ? job : null;
+  const active = current && job.active;
+  const answered = thread.messages.some(m => m.provider);
+  const headline = {
+    idle: 'Claude Code and Codex',
+    running: active ? speaker(active) + ' is replying' : 'Starting discussion…',
+    stopping: 'Stopping discussion…',
+    stopped: 'Discussion stopped',
+    complete: answered && thread.head !== state?.head ? 'Ready for another round' : 'Discussion complete',
+    error: 'Discussion interrupted'
+  }[state?.status || 'idle'];
+  const summary = el('div', '', el('strong', current ? 'speaker' : '', headline));
+  if (state?.turns) {
+    summary.append(span(state.completed + ' of ' + state.turns + ' turns complete' +
+      (current ? ' · Stop to join in' : ''), 'sub'));
+  }
+  if (state?.error) summary.append(el('p','notice',state.error));
+  live.replaceChildren(summary);
+  if (current) live.append(stopButton());
+  else if (thread.status === 'open') {
+    const start = button(answered ? 'Continue' : 'Start live', () => askBoth(thread), 'primary', 'discuss');
+    start.disabled = running();
+    live.append(start);
+  }
+  document.querySelectorAll('.save-control').forEach(b => b.disabled = current);
+  if ($('reply')) $('reply').oninput();
+}
+
+function askBoth(existing = null) {
+  if (!home.live || home.demo || busy || running()) return;
+  const dialog = $('liveDialog');
+  const form = dialog.querySelector('form');
+  const f = form.elements;
+  form.reset();
+  dialog.querySelector('[role=alert]').textContent = '';
+  $('liveTitle').textContent = existing ? 'Run Claude Code and Codex' : 'Ask Claude Code and Codex';
+  $('question').hidden = f.question.disabled = Boolean(existing);
+  $('continuing').hidden = !existing;
+  $('continuing').textContent = existing?.subject || '';
+  if (existing && drafts.get(existing.id)?.body) {
+    $('continuing').append(el('p', 'notice', 'Your draft stays in this browser until you post it.'));
+  }
+  const limit = Math.min(existing?.remaining ?? 6, 6);
+  f.turns.replaceChildren(...Array.from({length: limit}, (_, i) => new Option(i + 1, i + 1)));
+  f.turns.value = String(Math.min(limit, 2));
+  f.first.value = existing?.messages.at(-1)?.provider === 'claude' ? 'codex' : 'claude';
+  function preview() {
+    const order = f.first.value === 'claude' ? ['Claude Code', 'Codex'] : ['Codex', 'Claude Code'];
+    $('turnOrder').textContent = Array.from({length: Number(f.turns.value)}, (_, i) => order[i%2]).join(' → ');
+  }
+  f.first.onchange = f.turns.onchange = preview;
+  preview();
+  form.onsubmit = e => {
+    e.preventDefault();
+    run(async () => {
+      if (running()) throw Error('Stop the current discussion first.');
+      let target = existing;
+      if (!target) {
+        const body = f.question.value.trim();
+        if (!body) throw Error('Enter a question to discuss.');
+        const subject = [...body.replace(/\s+/g, ' ')].slice(0, 90).join('');
+        target = await api('create', {mode:'discuss', participants:['claude','codex'],
+          budget:10, subject, body, evidence:[]});
+        await afterWrite(target);
+      }
+      dialog.close();
+      job = await api('live_start', {id: target.id, head: target.head,
+        turns: Number(f.turns.value), first: f.first.value});
+      paintLive();
+    }, form);
+  };
+  dialog.showModal();
+}
+$('askBoth').onclick = () => askBoth();
+narrow.onchange = () => { if (home) paintLive(); };
+
 function matches(t) {
   return $('filter').value === 'all' || $('filter').value === t.status;
 }
@@ -549,7 +731,8 @@ function renderDetails(t) {
   for (const name of t.participants) {
     const count = t.messages.filter(m => m.author === name).length;
     const label = name === t.owner ? 'Owner' : count ? count === 1 ? '1 reply' : count + ' replies' : 'No reply';
-    people.append(el('div', 'row person', avatar(name), el('strong', '', name), span(label,'count')));
+    const display = eligible(t) ? speaker(name) : name;
+    people.append(el('div', 'row person', avatar(name), el('strong', '', display), span(label,'count')));
   }
   const track = el('div', 'track');
   track.setAttribute('aria-hidden', 'true');
@@ -561,7 +744,7 @@ function renderDetails(t) {
     const suggestions = el('section', '', el('h3', '', 'Memory suggestions'));
     for (const [i,s] of t.suggestions.entries()) {
       const row = el('div', 'suggestion', el('code', '', s.key), el('p', '', s.value));
-      if (t.owner === home.agent) row.append(button('Review suggestion', () => saveDecision(i), 'link'));
+      if (t.owner === home.agent) row.append(button('Review suggestion', () => saveDecision(i), 'link save-control'));
       suggestions.append(row);
     }
     details.append(suggestions);
@@ -569,54 +752,88 @@ function renderDetails(t) {
   return details;
 }
 
-function conversation(t) {
-  const messages = el('div', 'scroll');
-  messages.id = 'messages';
-  for (const m of t.messages) {
-    const note = el('div', '', el('div', 'row', el('strong', '', m.author), stamp(m.created_at)),
-                    el('p', 'prose', m.body));
-    for (const ref of m.evidence) {
-      const cite = /^(session|thread|decision|local):/.test(ref)
-        ? button('', () => inspectEvidence(ref), 'reference')
-        : el('div','reference');
-      cite.append(icon('ref', 14), el('code', '', ref));
-      note.append(cite);
-    }
-    messages.append(el('article', 'message', avatar(m.author), note));
+function message(m) {
+  const generated = Object.hasOwn(providers, m.provider);
+  const author = generated ? speaker(m.provider) : m.author === 'you' ? 'You' : m.author;
+  const byline = el('div', 'row', el('strong', '', author), stamp(m.created_at));
+  if (generated) {
+    const source = span('Live reply', 'status open');
+    if (m.model) source.title = m.model;
+    byline.append(source);
   }
-  const body = el('div', '', messages);
+  const note = el('div', '', byline, el('p', 'prose', m.body));
+  for (const ref of m.evidence) {
+    const cite = /^(session|thread|decision|local):/.test(ref)
+      ? button('', () => inspectEvidence(ref), 'reference')
+      : el('div','reference');
+    cite.append(icon('ref', 14), el('code', '', ref));
+    note.append(cite);
+  }
+  return el('article', 'message', avatar(m.author), note);
+}
+
+function conversation(t) {
+  const messages = el('div', 'scroll', ...t.messages.map(message));
+  messages.id = 'messages';
+  const body = el('div');
   body.id = 'conversation';
+  if (eligible(t) && t.status === 'open') {
+    const live = el('div', 'live');
+    live.id = 'live';
+    body.append(live);
+  }
+  body.append(messages);
   const r = t.resolution;
   if (r) {
     body.append(el('section', 'outcome', el('div', 'line',
       span(r.current ? 'Current decision' : 'No longer current', r.current ? 'status confirmed' : 'status notice'),
       stamp(r.created_at)), el('p', '', el('code', '', r.key)), el('p', 'prose', r.value)));
   } else if (t.status === 'exhausted') {
-    body.append(el('p', 'outcome', 'Reply limit reached. Only ' + t.owner + ' can save the decision.'));
+    const note = el('div', 'outcome', 'Reply limit reached. Only ' + t.owner + ' can save the decision.');
+    const draft = drafts.get(t.id);
+    if (draft?.body || draft?.refs) note.append(el('p', 'sub', 'Unsent draft'),
+      el('p', 'prose', [draft.body, draft.refs].filter(Boolean).join('\n')));
+    body.append(note);
   } else body.append(composer(t));
   return body;
 }
 
 function render() {
   renderQueue();
-  if (memory) return renderMemory();
+  if (memory) {
+    renderMemory();
+    return paintLive();
+  }
   if (!thread) {
-    $('view').replaceChildren(el('div','heading',el('h2','','Threads')),
-      el('div','empty',home.threads.length ? 'Choose a thread from the queue.' :
-        'Ask a question, request a review or discuss a decision with your agents.'));
-    return;
+    if (home.live && !home.threads.length) {
+      $('view').replaceChildren(el('section', 'live-empty',
+        el('h2','','Discuss a question with Claude Code and Codex'),
+        el('p','','Pick who speaks first and how many turns they take. You can stop the exchange, reply and continue.'),
+        button('Start a discussion', () => askBoth(), 'primary', 'discuss')));
+    } else {
+      $('view').replaceChildren(el('div','heading',el('h2','','Threads')),
+        el('div','empty',home.threads.length ? 'Choose a thread from the queue.' :
+          'Ask a question, request a review or discuss a decision with your agents.'));
+    }
+    return paintLive();
   }
   const row = el('div', 'line', el('h2', '', thread.subject));
   if (!thread.resolution && thread.owner === home.agent)
-    row.append(button('Save decision', () => saveDecision(), '', 'memory'));
-  const heading = el('div','heading',row,el('div','line',el('div','row',mode(thread),status(thread)),stamp(thread.updated_at)));
+    row.append(button('Save decision', () => saveDecision(), 'save-control', 'memory'));
+  const tags = el('div','row',mode(thread),status(thread));
+  if (home.demo) tags.append(span('Synthetic demo', 'sub'));
+  const heading = el('div','heading',row,el('div','line',tags,stamp(thread.updated_at)));
   const detail = el('div', '', conversation(thread), renderDetails(thread));
   detail.id = 'detail';
   $('view').replaceChildren(heading, detail);
+  paintLive();
 }
 compact.onchange = () => { if ($('details')) $('details').open = !compact.matches; };
 
 async function read(id, reveal = true) {
+  const listed = home.threads.find(t => t.id === id);
+  const watch = running() ? job.id : eligible(listed) ? id : null;
+  if (watch) job = await api('live_status', {id: watch});
   const next = id ? await api('show', {id}) : null;
   if (next) home.threads = home.threads.map(t => t.id === id ? next : t);
   memory = false;
@@ -626,16 +843,22 @@ async function read(id, reveal = true) {
   render();
 }
 async function refresh() {
+  const initial = !home;
   home = await api('home');
+  if (home.live && home.active_thread) job = await api('live_status', {id: home.active_thread});
   $('project').textContent = home.project;
   $('backend').textContent = ({hf:'Hugging Face', s3:'S3', local:'Local'})[home.backend] + ' storage';
+  if (home.demo) $('backend').append(' · Synthetic demo');
+  if (home.live) $('backend').append(' · Live agents');
+  $('askBoth').hidden = !home.live || home.demo;
   $('identity').replaceChildren(avatar(home.agent), span(home.agent, 'ellipsis'));
   $('memory').disabled = $('new').disabled = $('search').disabled = false;
   if (memory) return render();
   const list = home.threads.filter(matches);
-  const selected = list.find(t => t.id === thread?.id) || list[0];
+  const selected = list.find(t => t.id === (thread?.id || home.active_thread)) || list[0];
   try {
-    await read(selected?.id, false);
+    const reveal = initial && eligible(selected) && (home.active_thread || list.length === 1);
+    await read(selected?.id, Boolean(reveal));
   } catch (error) {
     thread = null;
     render();
@@ -672,6 +895,58 @@ async function afterWrite(result) {
   }
 }
 
+// Poll the loopback runner only. Do not reload the archive, replace an open
+// composer, send user input, or launch an agent in the background.
+let watchUntil = Date.now() + 300000;
+function watchAgain() { watchUntil = Date.now() + 300000; }
+document.addEventListener('visibilitychange', watchAgain);
+document.addEventListener('pointerdown', watchAgain);
+document.addEventListener('keydown', watchAgain);
+async function watchLive() {
+  if (!running() && Date.now() > watchUntil) return;
+  const id = running() ? job.id : !memory && eligible(thread) && thread.status === 'open' ? thread.id : null;
+  if (!id || busy || document.hidden) return;
+  const started = epoch;
+  try {
+    const state = await api('live_status', {id});
+    if (busy || started !== epoch || JSON.stringify(job) === JSON.stringify(state)) return;
+    const changed = state.head && (thread?.id !== id || state.head !== thread.head);
+    const latest = changed || (running() && !running(state)) ? await api('show', {id}) : null;
+    if (busy || started !== epoch) return;
+    job = state;
+    if (latest) {
+      home.threads = [latest, ...home.threads.filter(t => t.id !== id)];
+      renderQueue();
+      if (thread?.id === id && thread.head !== latest.head) {
+        thread = latest;
+        if (memory) return paintLive();
+        if (thread.status !== 'open') {
+          render();
+          $('messages').scrollTop = $('messages').scrollHeight;
+          return;
+        }
+        const list = $('messages');
+        const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+        list.replaceChildren(...thread.messages.map(message));
+        const details = renderDetails(thread);
+        details.open = $('details').open;
+        $('details').replaceWith(details);
+        document.querySelector('.heading time')?.replaceWith(stamp(thread.updated_at));
+        if (follow) list.scrollTop = list.scrollHeight;
+      }
+    }
+    paintLive();
+  } catch (error) {
+    if (busy || started !== epoch) return;
+    $('feedback').hidden = false;
+    $('feedback').textContent = 'Live status unavailable. Refresh to check the thread.';
+  }
+}
+async function poll() {
+  await watchLive();
+  setTimeout(poll, 2000);
+}
+
 function evidence(text) {
   const refs = text.split('\n').map(x => x.trim()).filter(Boolean);
   if (refs.length > 4 || refs.some(ref => ref.length > 240))
@@ -685,7 +960,7 @@ function composer(t) {
   const body = el('textarea');
   body.setAttribute('aria-label', 'Reply');
   body.name = 'body';
-  body.placeholder = 'Reply as ' + home.agent + '…';
+  body.placeholder = home.agent === 'you' ? 'Write a reply…' : 'Reply as ' + home.agent + '…';
   body.required = true;
   body.maxLength = 2048;
   body.value = draft.body || '';
@@ -707,7 +982,7 @@ function composer(t) {
     el('div','row',attach, button('Find in archive', openArchive, 'plain', 'search')), send));
   form.oninput = () => {
     drafts.set(t.id, {body: body.value, refs: refs.value});
-    send.disabled = !body.value.trim();
+    send.disabled = blocked(t) || !body.value.trim();
   };
   send.disabled = !body.value.trim();
   body.onkeydown = e => {
@@ -718,8 +993,9 @@ function composer(t) {
   };
   form.onsubmit = e => {
     e.preventDefault();
+    if (blocked(t) || thread?.id !== t.id) return;
     run(async () => {
-      const next = await api('reply', {id:t.id, head:t.head, body:body.value.trim(), evidence:evidence(refs.value)});
+      const next = await api('reply', {id:t.id, head:thread.head, body:body.value.trim(), evidence:evidence(refs.value)});
       drafts.delete(t.id);
       await afterWrite(next);
     }, form);
@@ -739,6 +1015,11 @@ fields.mode.onchange = () => {
 };
 $('new').onclick = () => {
   if (busy) return;
+  if (home.live && !fields.participants.value) {
+    fields.mode.value = 'discuss';
+    fields.participants.value = 'claude, codex';
+    fields.budget.value = '10';
+  }
   fields.mode.onchange();
   $('newThread').querySelector('[role=alert]').textContent = '';
   $('newThread').showModal();
@@ -758,7 +1039,7 @@ createForm.onsubmit = e => {
 };
 
 function saveDecision(selected = -1) {
-  if (busy) return;
+  if (busy || blocked(thread)) return;
   const t = thread;
   const dialog = $('decision');
   const form = dialog.querySelector('form');
@@ -795,6 +1076,7 @@ function saveDecision(selected = -1) {
   form.onsubmit = e => {
     e.preventDefault();
     run(async () => {
+      if (blocked(t)) throw Error('Stop the discussion before saving a decision.');
       if (f.value.value.trim().includes('\n')) throw Error('Keep the decision on one line.');
       const next = await api('resolve', {id: t.id, head: t.head, key: f.key.value.trim(),
         value: f.value.value.trim(), replace: Boolean(existing), version: existing?.version ?? null});
@@ -938,4 +1220,5 @@ $('index').onclick = () => {
 };
 
 run(refresh);
+setTimeout(poll, 2000);
 """

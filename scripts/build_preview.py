@@ -64,7 +64,7 @@ FILES = [
 ]
 MODULES = {
     "": (
-        "__init__ config context demo extract hf knowledge library local mirror protocol "
+        "__init__ config context demo extract hf knowledge library live local mirror protocol "
         "recall recording records redact replay s3 store tasks threads validation workspace_ui"
     ),
     "cli/": (

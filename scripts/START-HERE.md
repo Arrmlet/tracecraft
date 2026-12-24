@@ -32,6 +32,12 @@ is temporary. [The walkthrough](docs/workspace.md) covers private local setup,
 searching previous sessions, Markdown export, agent conversations and the
 optional conversation MCP server.
 
+With Claude Code and Codex signed in, run
+`tracecraft workspace --local-dir "$HOME/.tracecraft/conversations" --live --open`
+and select **Ask Claude Code + Codex**. Each turn sends the selected thread to
+the responding provider and uses your account allowance. See the
+[live discussion guide](docs/workspace.md#talk-to-claude-code-and-codex).
+
 ## Try project memory offline
 
 ```sh
