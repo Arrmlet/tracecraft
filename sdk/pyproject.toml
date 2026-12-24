@@ -16,6 +16,7 @@ keywords = [
     "claude-code",
     "session-backup",
     "agent-memory",
+    "mcp",
     "observability",
     "s3",
     "huggingface",
@@ -34,6 +35,7 @@ classifiers = [
 dependencies = [
     "click>=8.1.0",
     "boto3>=1.28.0",
+    "mcp>=2.4,<3",
 ]
 
 [project.optional-dependencies]

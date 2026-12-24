@@ -7,6 +7,7 @@ from tracecraft.cli.context import context, handoff
 from tracecraft.cli.hooks import hooks
 from tracecraft.cli.init_cmd import init_cmd
 from tracecraft.cli.memory import memory
+from tracecraft.cli.mcp import mcp
 from tracecraft.demo import demo
 from tracecraft.cli.agents import agents
 from tracecraft.cli.messages import send, inbox
@@ -39,6 +40,7 @@ def cli(ctx):
             "    session        Inspect and record sessions (local/mirror/list/show/replay/compact/stop)"
         )
         click.echo("    demo           Recover synthetic work and race two clients offline")
+        click.echo("    mcp            Serve approved handoffs over read-only stdio")
         click.echo("    context        Review steps, decisions and revisions (--step/--json)")
         click.echo("    handoff        Read existing handoffs (list/show)")
         click.echo("    hooks          Generate opt-in recording and reminder commands")
@@ -61,6 +63,7 @@ def cli(ctx):
 
 cli.add_command(init_cmd, "init")
 cli.add_command(demo)
+cli.add_command(mcp)
 cli.add_command(context)
 cli.add_command(handoff)
 cli.add_command(hooks)
