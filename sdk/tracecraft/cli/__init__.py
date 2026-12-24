@@ -25,15 +25,13 @@ BANNER = """
 @click.version_option(version=__version__)
 @click.pass_context
 def cli(ctx):
-    """The black box for AI agents — record sessions, referee claims, in your bucket."""
+    """Record sessions, share project memory and coordinate agents."""
     if ctx.invoked_subcommand is None:
         click.echo(BANNER)
-        click.echo(
-            "  \033[36mThe black box for AI agents — record, replay, referee. In your bucket.\033[0m"
-        )
+        click.echo("  \033[36mRecord sessions, share project memory and coordinate agents.\033[0m")
         click.echo()
         click.echo("  \033[1mCommands:\033[0m")
-        click.echo("    init           Configure S3/HF backend + project + agent")
+        click.echo("    init           Configure local/S3/HF backend + project + agent")
         click.echo(
             "    session        Mirror coding-agent sessions (mirror -f/list/show/compact/stop)"
         )
@@ -42,7 +40,7 @@ def cli(ctx):
         click.echo("    agents         Who's online?")
         click.echo("    send           Message an agent (or _broadcast for all)")
         click.echo("    inbox          Check your messages (--new = only since last read)")
-        click.echo("    claim          Claim a task step (atomic)")
+        click.echo("    claim          Claim a step (atomic locally and on supported S3 stores)")
         click.echo("    complete       Mark step done + handoff note")
         click.echo("    step-status    Check step progress")
         click.echo("    wait-for       Block until steps complete")
