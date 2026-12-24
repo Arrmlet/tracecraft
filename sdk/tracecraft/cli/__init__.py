@@ -33,7 +33,7 @@ def cli(ctx):
         click.echo("  \033[1mCommands:\033[0m")
         click.echo("    init           Configure local/S3/HF backend + project + agent")
         click.echo(
-            "    session        Mirror coding-agent sessions (mirror -f/list/show/compact/stop)"
+            "    session        Inspect and record sessions (local/mirror/list/show/replay/compact/stop)"
         )
         click.echo("    status         One-screen view: agents, steps, mail, sessions")
         click.echo("    memory         Shared key-value state (set/get/list/history)")
