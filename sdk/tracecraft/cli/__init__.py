@@ -4,6 +4,7 @@ import click
 
 from tracecraft import __version__
 from tracecraft.cli.context import context, handoff
+from tracecraft.cli.hooks import hooks
 from tracecraft.cli.init_cmd import init_cmd
 from tracecraft.cli.memory import memory
 from tracecraft.demo import demo
@@ -40,6 +41,7 @@ def cli(ctx):
         click.echo("    demo           Recover synthetic work and race two clients offline")
         click.echo("    context        Review steps, decisions and revisions (--step/--json)")
         click.echo("    handoff        Read existing handoffs (list/show)")
+        click.echo("    hooks          Generate opt-in recording and reminder commands")
         click.echo("    status         One-screen view: agents, steps, mail, sessions")
         click.echo(
             "    memory         Capture and recall decisions, inspect candidates and history"
@@ -61,6 +63,7 @@ cli.add_command(init_cmd, "init")
 cli.add_command(demo)
 cli.add_command(context)
 cli.add_command(handoff)
+cli.add_command(hooks)
 cli.add_command(memory)
 cli.add_command(agents)
 cli.add_command(send)

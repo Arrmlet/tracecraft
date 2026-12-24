@@ -1,7 +1,9 @@
 """Offline local storage contracts, including two agents sharing one project."""
 
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 import click
@@ -9,7 +11,9 @@ import pytest
 from click.testing import CliRunner
 
 from tracecraft.cli import cli
+from tracecraft.config import private_profile
 from tracecraft.local import Local
+from tracecraft.recording import checkpoint, profile_config
 from tracecraft.s3 import PreconditionFailed
 from tracecraft.store import get_store
 
@@ -51,6 +55,32 @@ def test_init_and_two_clients(tmp_path, monkeypatch):
     run("send", "codex", "check units")
     assert "check units" in run("inbox", "--new", agent="codex")
     assert "No new messages" in run("inbox", "--new", agent="codex")
+
+
+def test_local_hook_private_profile(tmp_path, monkeypatch):
+    profile = tmp_path.resolve() / "read.json"
+    root = Path.cwd()
+    monkeypatch.setenv("TRACECRAFT_CONFIG", str(profile))
+    bucket = tmp_path.resolve() / "archive"
+    run("init", "--backend", "local", "--bucket", str(bucket), "--agent", "recorder")
+    cfg, destination = profile_config(profile, root)
+    transcript = Path.home() / ".codex/sessions/2026/01/02/rollout-2026-01-02T19-00-00-demo.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(
+        json.dumps({"type": "session_meta", "payload": {"id": "demo", "cwd": str(root)}}) + "\n"
+    )
+    event = dict(
+        hook_event_name="Stop", cwd=str(root), session_id="demo", transcript_path=str(transcript)
+    )
+    checkpoint(event, "codex", root, profile, destination)
+    store, _ = get_store()
+    assert store.get_json("sessions/codex/demo/meta.json")["agent_id"] == "recorder"
+    link = tmp_path / "link"
+    link.symlink_to(bucket)
+    for bad in ("relative", str(root), str(root / "archive"), str(link)):
+        profile.write_text(json.dumps(dict(cfg, bucket=bad)))
+        with pytest.raises(ValueError):
+            private_profile(profile, root)
 
 
 def test_concurrent_create_is_atomic(tmp_path):
