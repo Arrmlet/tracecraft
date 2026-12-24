@@ -1,0 +1,17 @@
+{
+  "name": "tracecraft-plugins",
+  "metadata": {
+    "description": "Shared project memory and handoff skills for coding agents."
+  },
+  "owner": {
+    "name": "Arrmlet",
+    "url": "https://github.com/Arrmlet"
+  },
+  "plugins": [
+    {
+      "name": "tracecraft",
+      "source": "./plugins/tracecraft",
+      "description": "Search previous sessions, discuss work across agents and verify project decisions, handoffs and reviews with Tracecraft."
+    }
+  ]
+}

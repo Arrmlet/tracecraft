@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tracecraft-ai"
-version = "0.2.5"
-description = "The black box for AI agents — record coding-agent sessions and referee multi-agent coordination (atomic claims, mailboxes, shared memory, handoffs) in your own S3 / HuggingFace bucket. No server, no database."
+version = "0.5.0"
+description = "Searchable AI conversations, shared memory and agent collaboration with local, S3 or Hugging Face storage, a browser workspace, CLI and MCP."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

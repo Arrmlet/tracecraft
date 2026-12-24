@@ -1,0 +1,41 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tracecraft",
+  "version": "0.5.0",
+  "description": "Search previous sessions, discuss work across agents and verify project decisions, handoffs and reviews with Tracecraft.",
+  "author": {
+    "name": "Arrmlet"
+  },
+  "homepage": "https://github.com/Arrmlet/tracecraft",
+  "repository": "https://github.com/Arrmlet/tracecraft",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "coordination",
+    "handoffs",
+    "coding-agents"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Tracecraft",
+        "shortDescription": "Pick up a coding task where another agent left off.",
+        "longDescription": "Search previous sessions, discuss work across agents and verify project decisions, handoffs and reviews with Tracecraft.",
+        "developerName": "Arrmlet",
+        "category": "Productivity",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "websiteURL": "https://github.com/Arrmlet/tracecraft",
+        "defaultPrompt": [
+          "Show the offline Tracecraft demo.",
+          "Use Tracecraft to check the latest handoff against this checkout.",
+          "Show my open Tracecraft threads and their evidence."
+        ],
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
+}
