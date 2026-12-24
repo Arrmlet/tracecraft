@@ -3,9 +3,8 @@
 Codex writes session rollouts under
   ~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<YYYY-MM-DDThh-mm-ss>-<id>.jsonl
 
-Codex doesn't shard by cwd, so `discover` walks the whole sessions tree
-(scoped to the most recent few days for performance) and returns every
-rollout. The mirror loop is responsible for picking which to follow.
+Codex stores sessions by date. Discovery walks every date directory, so
+the CLI requires an exact ID before selecting a rollout for recording.
 """
 
 from __future__ import annotations

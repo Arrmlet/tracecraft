@@ -2,8 +2,8 @@
 
 The bucket layout is a cross-invocation protocol — keys written by one command
 are parsed by another, possibly on a different machine, possibly months later.
-Everything that writes or interprets that layout lives here so a format change
-is a one-file change, and so CLI modules never have to import each other.
+The records, context and mirror modules extend this layout with handoff, memory
+and session data so CLI modules never have to import each other.
 This module must not import from tracecraft.cli.
 """
 

@@ -7,20 +7,21 @@ from pathlib import Path
 import click
 
 from tracecraft.config import save_config
+from tracecraft.store import store_from_config
 
 
 @click.command()
 @click.option(
     "--backend",
-    type=click.Choice(["s3", "hf"]),
+    type=click.Choice(["s3", "hf", "local"]),
     default="s3",
-    help="Storage backend: s3 or hf (HuggingFace Buckets)",
+    help="Use S3 (default), Hugging Face Buckets or a local POSIX directory.",
 )
 @click.option("--endpoint", default=None, help="S3 endpoint URL (s3 backend only)")
 @click.option(
     "--bucket",
     required=True,
-    help="Bucket name (s3) or HF bucket handle e.g. username/my-bucket (hf)",
+    help="S3 name, HF handle (username/my-bucket) or absolute directory (local).",
 )
 @click.option(
     "--project",
@@ -83,12 +84,16 @@ def init_cmd(backend, endpoint, bucket, project, agent, access_key, secret_key, 
     elif backend == "hf":
         if hf_token:
             cfg["hf_token"] = hf_token
+    elif backend == "local":
+        if not private:
+            raise click.ClickException("Local storage is private. --public is only for HF.")
+        if "/" in agent or "\\" in agent or not agent.isprintable() or not agent.strip():
+            raise click.ClickException("Invalid local agent ID.")
 
-    save_config(cfg)
-    _ensure_gitignore_entry()
-
-    store = _get_store(cfg, private=private)
+    store = store_from_config(cfg, private=private)
     store.ensure_bucket()
+    if backend == "local":
+        cfg["bucket"] = store.bucket
 
     now = datetime.now(timezone.utc).isoformat()
     store.put_json(
@@ -103,9 +108,15 @@ def init_cmd(backend, endpoint, bucket, project, agent, access_key, secret_key, 
         },
     )
 
+    save_config(cfg)
+    _ensure_gitignore_entry()
     click.echo(f"Initialized project '{project}' as agent '{agent}'")
     if backend == "s3":
         click.echo(f"Backend: S3  Endpoint: {endpoint}  Bucket: {bucket}")
+    elif backend == "local":
+        click.echo(f"Backend: Local  Project directory: {store.path}")
+        click.echo("Keep the local project directory private and out of version control.")
+        return
     else:
         # Report the bucket's *actual* visibility, read back from the Hub —
         # create_bucket(exist_ok=True) keeps a pre-existing bucket's setting,
@@ -165,28 +176,4 @@ def _ensure_gitignore_entry():
         click.echo(
             f"warning: could not write to .gitignore — add '{entry}' manually",
             err=True,
-        )
-
-
-def _get_store(cfg, private=True):
-    """Create the right storage backend from config."""
-    backend = cfg.get("backend", "s3")
-    if backend == "hf":
-        from tracecraft.hf import HF
-
-        return HF(
-            bucket=cfg["bucket"],
-            project=cfg["project"],
-            token=cfg.get("hf_token"),
-            private=private,
-        )
-    else:
-        from tracecraft.s3 import S3
-
-        return S3(
-            endpoint=cfg["endpoint"],
-            bucket=cfg["bucket"],
-            project=cfg["project"],
-            access_key=cfg["access_key"],
-            secret_key=cfg["secret_key"],
         )

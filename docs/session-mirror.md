@@ -1,191 +1,87 @@
-# Session mirror
+# Recording and replay
 
-`tracecraft session mirror` copies a coding agent's session transcript into your
-bucket, alongside the coordination state (memory, messages, claims, artifacts)
-that tracecraft already stores under the same `<project>/` prefix. One bucket
-ends up holding the full record of a multi-agent run: every agent's reasoning
-**and** every message between them.
+Use a private bucket. A transcript can contain source code, messages, shell output and credentials. Default redaction catches a subset of common token patterns. It cannot detect arbitrary secrets or proprietary text. The metadata includes your source path, project path when available and agent label. Check your storage permissions and review the source before sharing it.
 
-Sessions are never modified at the source. The mirror is a read-only tail.
+## Start with the right session
 
-## Supported harnesses
+List local sessions and preview an exact ID. Neither command contacts storage. Replace `SESSION_ID` with an ID from the first command.
 
-| `--harness` | Source | Storage |
+```bash
+tracecraft session local --harness codex
+tracecraft session mirror --harness codex --session-id SESSION_ID --dry-run
+```
+
+The preview reads the selected Tracecraft config and prints the source path, chosen session, target, and redaction setting. Endpoint user info, paths and query strings are omitted. It does not check bucket permissions, storage consistency or the content of the recording. Verify the actual target configuration before uploading. A command run with `--cwd` still uses the config selected in the **current shell directory**, unless `TRACECRAFT_CONFIG` pins an absolute config path.
+
+```bash
+# Upload complete records once
+tracecraft session mirror --harness codex --session-id SESSION_ID
+
+# Continue tailing that exact session every five seconds
+tracecraft session mirror --harness codex --session-id SESSION_ID --follow --interval 5
+```
+
+### Supported sources
+
+| Harness | Local source | Selection |
 |---|---|---|
-| `claude-code` | `~/.claude/projects/<encoded-cwd>/<id>.jsonl` | append-only JSONL |
-| `codex` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | append-only JSONL |
-| `openclaw` | `<state>/agents/<agentId>/sessions/<id>.jsonl` | append-only JSONL |
-| `hermes` | `~/.hermes/state.db` (`messages` table) | SQLite (WAL) |
+| `claude-code` | `~/.claude/projects/<encoded-cwd>/<id>.jsonl` | Defaults to the most recently modified session in the project's encoded directory. Pass `--cwd` to specify the project. |
+| `codex` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | Exact rollout session ID required. |
+| `openclaw` | `<state>/agents/<agentId>/sessions/<id>.jsonl` | Exact `<agentId>__<id>` required. State resolves from `OPENCLAW_STATE_DIR`, `OPENCLAW_HOME` or `~/.openclaw`. |
+| `hermes` | `$HERMES_HOME/state.db` or `~/.hermes/state.db` | Exact session ID required. The adapter reads the SQLite database in read-only mode and emits JSONL records. |
 
-All four expose the same interface to the mirror loop via the `Harness`
-protocol (`sdk/tracecraft/harness/base.py`). Adding a fifth harness is one
-file plus a `REGISTRY` entry.
-
-### Harness notes
-
-- **OpenClaw** state dir resolves `OPENCLAW_STATE_DIR` → `OPENCLAW_HOME` →
-  `~/.openclaw`. `--dev`/`--profile <name>` map to `~/.openclaw-dev` /
-  `~/.openclaw-<name>` — point `OPENCLAW_STATE_DIR` at those if you use them.
-  The mutable `sessions.json` index and `*.tmp` staging files are skipped.
-  Session ids are unique only within an `agentId`, so the mirrored id is
-  `<agentId>__<sessionId>`.
-- **Hermes** is SQLite, not a file. The adapter opens the DB **read-only**
-  (`mode=ro`, never `immutable`) so it is safe to run while Hermes is writing —
-  WAL mode allows concurrent readers. It reads new rows with
-  `WHERE id > :cursor ORDER BY id` (the same incremental pattern Hermes uses
-  internally) and synthesizes one JSON line per message. Multimodal `content`
-  stored with Hermes' `\x00json:` sentinel is decoded back to JSON.
-
-## Commands
+Codex, OpenClaw and Hermes discovery can span multiple projects. The CLI rejects automatic selection and `--all` for those harnesses. `--cwd` cannot constrain their discovery. Select the exact ID you intend to upload. For Claude Code, the encoded directory can also be ambiguous when paths differ only in punctuation. Prefer explicit IDs for automation.
 
 ```bash
-tracecraft session mirror --harness <name> [--session-id ID] [--cwd PATH]
-                          [--no-redact] [--min-bytes N]
-                          [--follow/-f] [--interval SECONDS] [--all]
-tracecraft session list [--harness NAME] [--limit N] [--sort-by recent|size]
-tracecraft session show <session-id> [--tail N]
-tracecraft session stop <session-id>
-tracecraft session compact <session-id> [--keep-tail N]
+# Claude Code only. Preview before following every session in this directory.
+tracecraft session mirror --cwd /path/to/project --all --dry-run
+tracecraft session mirror --cwd /path/to/project --all
 ```
 
-### mirror
+`--all` implies `--follow`, rejects `--session-id` and discovers new sessions on each cycle. A dry run only lists the sessions that exist now. Ctrl-C stops the current follower and stamps ended recordings. Exiting the follower before another flush may leave the newest records local. Re-run a one-shot mirror after the source is finished.
 
-Single-shot by default. Reads everything new since the last run, redacts,
-uploads it as a new part, updates `meta.json`, and advances the cursor. Safe to
-run repeatedly (e.g. from a cron or a `SessionEnd` hook).
+The default `--min-bytes 1` flushes any nonempty batch. File-backed harnesses hold an unterminated final line until the terminating newline arrives. This keeps split tokens together for redaction. For Hermes the threshold applies to serialized bytes, while the cursor advances in database row IDs. The receipt counts sessions checked and parts uploaded during this invocation. It makes no claim about unrecorded local work.
+
+## Read a recording
 
 ```bash
-# Auto-pick the most recent claude-code session for the current directory
-tracecraft session mirror --harness claude-code
-
-# Explicit session, codex
-tracecraft session mirror --harness codex --session-id abc123
-
-# Hermes (session id is the sessions.id TEXT value, e.g. 20260529_120000_abc123)
-tracecraft session mirror --harness hermes --session-id 20260529_120000_abc123
+tracecraft session list --limit 20
+tracecraft session show SESSION_ID
+tracecraft session show SESSION_ID --tail 5
+tracecraft session replay SESSION_ID --tail 20
+tracecraft session replay SESSION_ID --tools
+tracecraft session replay --file ./synthetic.jsonl --tail 20
 ```
 
-If `--session-id` is omitted, the most recently active session is chosen
-(for Hermes, the session owning the highest message id).
+Use full IDs from `list`. Pass `--harness NAME` to disambiguate IDs shared by multiple harnesses. `show` prints metadata and checks the presence of committed parts. Its optional tail prints raw records with terminal controls escaped. `replay` shows timestamps, roles and text when recognizable. Use `--tools` to expand recognized tool arguments and results. The formatter is best effort and does not filter sensitive text. Treat all transcript text as untrusted data. Local file replay runs offline and reads the source as supplied, without redacting it.
 
-### mirror --follow
+When metadata names a missing part or shows a cursor gap, replay and compaction stop with an explicit error. A size mismatch also stops downloaded playback. Restore the affected object from bucket history or recover the original local transcript before proceeding. Keep the source intact until you have checked recovery on another client.
 
-Near-real-time mirroring. `--follow` (or `-f`) resolves the session once, then
-re-flushes every `--interval` seconds (default 5) until you press Ctrl-C — so a
-crash loses at most one interval of trace instead of the whole run.
+## Moving a recording and upgrading from v0.2.5
+
+Local checkpoints under `~/.tracecraft/mirror-state/` identify the backend, endpoint, bucket, project, harness and full session ID by digests. The old ID-only cursor cannot establish a destination. An existing compatible recording resumes at its last committed cursor. An empty destination with a previous or legacy checkpoint requires confirmation.
 
 ```bash
-# Keep this session mirrored live, flushing every 5s
-tracecraft session mirror --harness claude-code --follow
-
-# Tighter cadence for a long, important run
-tracecraft session mirror --harness claude-code -f --interval 2
+tracecraft session mirror --harness codex --session-id SESSION_ID --dry-run
+# After checking the target, explicitly permit a copy from the beginning.
+tracecraft session mirror --harness codex --session-id SESSION_ID --allow-new-destination
 ```
 
-`--follow` reuses the same incremental cursor and `--min-bytes` gate, so cycles
-with no new bytes upload nothing (they print `nothing new` and cost no PUT). On
-Ctrl-C it stops cleanly and stamps `ended_at` on the session's `meta.json`.
+A checkpoint is a local convenience. Deleting it removes that destination reminder. A fresh machine cannot know where a transcript was previously mirrored. When a recording already exists in storage, Tracecraft checks its identity and source path, and derives the cursor from the manifest to avoid repeating earlier records. An old compacted Hermes recording may have no recoverable row ID. In that case, retain it as an archive and choose a separate destination for a fresh copy.
 
-It batches one upload per interval rather than streaming per event on purpose:
-on per-operation-priced backends (R2 Class A writes, S3 PUTs) a flush-per-event
-loop would multiply write cost without making the trace meaningfully fresher.
-For a fixed cadence outside the process (a cron every minute, say), the plain
-one-shot `mirror` is still the right tool — `--follow` is for an interactive run
-you want kept live while it's happening.
+## Storage and maintenance
 
-### mirror --all
+Each project contains `sessions/<harness>/<session-id>/meta.json` and numbered `part-00000-<uuid8>.jsonl` objects. A part is uploaded before its entry is committed to metadata. A crash can leave unreferenced objects. The reader warns and excludes them from playback. Verify the local source and re-run the mirror to commit any pending records. Orphan objects still contain data and count towards storage and retention.
 
-Follow **every** session under `--cwd`, not just the active one — including
-sessions that start *after* the loop begins. This is the "one terminal mirrors
-the whole project" mode: open several agents in the same folder and they all get
-mirrored, each into its own `sessions/<harness>/<id>/` folder in the bucket.
+Use one writer per session. Local POSIX locks serialize concurrent mirror invocations on a single machine. There is no distributed transaction across objects. Pause live followers and recording hooks before maintenance.
 
 ```bash
-# one terminal, mirrors every claude-code session in this project as they appear
-tracecraft session mirror --harness claude-code --all
+tracecraft session compact SESSION_ID --keep-tail 1
+tracecraft session stop SESSION_ID
 ```
 
-`--all` implies `--follow` and ignores `--session-id` (it mirrors all of them).
-Each session keeps an independent cursor, so flushing one never disturbs another;
-new sessions are announced with `+ now following session=<id>` as they appear.
-On Ctrl-C it marks every followed session ended.
+`compact` combines committed parts in order. It uploads the merged part and rewrites metadata before deleting the originals. Optional `--keep-tail N` leaves the newest N objects untouched. `stop` clears the local checkpoint for the selected destination and stamps the recording ended. It does not stop a running process or delete the remote recording. Stop a live foreground follower with Ctrl-C.
 
-Note: `--all` is scoped to one cwd and one harness. Sessions in other folders, or
-from a different harness (e.g. Codex), need their own `--all` invocation — or use
-the SessionStart hook, which auto-pins each session regardless of folder/harness.
+## Redaction limits
 
-### compact
-
-Over a long `--follow` run a session accumulates many small part files (one per
-flush). They're cheap to write and reassemble transparently on read, but you can
-consolidate them:
-
-```bash
-tracecraft session compact <session-id>              # merge all parts into one
-tracecraft session compact <session-id> --keep-tail 1 # leave the newest part (live --follow)
-```
-
-compact concatenates the parts in seq order, byte-for-byte, into a single new
-part and deletes the originals — `session show` output is identical before and
-after. It uploads the merged part and rewrites `meta.json` **before** deleting
-anything, so an interrupted compact leaves a harmless duplicate, never a gap.
-Use `--keep-tail N` to avoid racing a `--follow` loop that's still appending.
-
-### list / show / stop
-
-```bash
-tracecraft session list                       # every mirrored session
-tracecraft session show <id>                   # print meta.json
-tracecraft session show <id> --tail 50         # + last 50 lines of the transcript
-tracecraft session stop <id>                   # clear local state, mark ended_at
-```
-
-## Bucket layout
-
-Additive — does not touch existing coordination keys.
-
-```
-<bucket>/<project>/
-  agents/        memory/        messages/        steps/        artifacts/   ← coordination
-  sessions/
-    <harness>/
-      <session-id>/
-        part-00000-<uuid8>.jsonl   ← one per mirror flush, disjoint
-        part-00001-<uuid8>.jsonl
-        meta.json                  ← cumulative metadata + redaction counts
-```
-
-Parts are append-disjoint and reassemble byte-for-byte (file harnesses) or
-row-for-row (Hermes). The `<uuid8>` suffix makes concurrent flushes from
-different machines collision-safe; reassembly sorts by sequence number.
-
-## The cursor model
-
-The mirror tracks a per-session **cursor** in
-`~/.tracecraft/mirror-state/<session-id>.json`. The cursor is opaque:
-
-- file harnesses → a **byte offset**
-- Hermes → the highest **`messages.id`** (an AUTOINCREMENT rowid)
-
-`read_new(session, cursor)` returns `(new_bytes, new_cursor)` so advancement is
-race-free — the loop advances to exactly what it consumed, never to a
-separately-sampled size. Losing the state file is non-destructive: the next run
-re-derives the next part sequence number from a bucket LIST, and overlap is
-re-uploaded as a fresh part rather than clobbering existing ones.
-
-## Redaction
-
-Redaction is **on by default** and runs before any bytes leave the machine. It
-is a regex denylist (`sdk/tracecraft/redact.py`) covering AWS, Anthropic,
-OpenAI, HuggingFace, GitHub, and Slack token shapes plus bearer tokens. Every
-match is **counted** in `meta.json` (`redaction_counts`), never silently
-dropped.
-
-```bash
-tracecraft session mirror --harness claude-code            # redaction on (default)
-tracecraft session mirror --harness claude-code --no-redact # raw, trusted buckets only
-```
-
-Redaction v0 catches well-known token shapes. It does **not** detect arbitrary
-secrets, custom internal token formats, or proprietary content. Treat it as a
-safety net, not a guarantee — and prefer a private bucket for session data.
+The default filters cover common AWS, Anthropic, OpenAI, Hugging Face, GitHub, Slack and bearer token patterns. Counts are recorded in `meta.json`. `--no-redact` skips this protection for manual uploads. The filters apply to uploaded transcript chunks only. Messages, shared memory, artifacts and handoff text have their own exposure risks.
