@@ -72,6 +72,14 @@ def _apply(row, event):
     elif event["type"] == "reply":
         require(author in row["participants"], "Not a thread participant.")
         require(row["status"] == "open", "Thread is resolved or out of replies.")
+        if "provider" in event:
+            require(
+                event["provider"] in ("claude", "codex") and event["provider"] == author,
+                "Invalid provider.",
+            )
+            fields["provider"] = author
+            if "model" in event:
+                fields["model"] = text(event["model"], 100)
         row["messages"].append(dict(fields, **_message(event)))
         row["remaining"] -= 1
         if not row["remaining"]:
@@ -235,9 +243,16 @@ def _latest(store, cfg, name, head):
     return row
 
 
-def reply(store, cfg, name, *, body, head, evidence=()):
+def reply(store, cfg, name, *, body, head, evidence=(), provider=None, model=None):
     row = _latest(store, cfg, name, head)
-    return _append(store, cfg, name, row, "reply", body=body, evidence=list(evidence))
+    attribution = {}
+    if provider is not None:
+        attribution["provider"] = provider
+        if model is not None:
+            attribution["model"] = model
+    return _append(
+        store, cfg, name, row, "reply", body=body, evidence=list(evidence), **attribution
+    )
 
 
 def resolve(store, cfg, name, *, key, value, head, replace=False, version=None):

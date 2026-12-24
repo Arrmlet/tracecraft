@@ -6,6 +6,45 @@ decisions. Open the September citation, review the proposed search decision
 and try **Memory → api.units → Check impact**. Closing the server removes the
 demo data. This mode never reads your profiles or agent history.
 
+## Talk to Claude Code and Codex
+
+Install both CLIs on your PATH. From a trusted terminal, confirm that
+`claude auth status` reports a Claude.ai login and `codex login status`
+reports ChatGPT. The live runner checks these logins before each turn.
+It does not ask for keys or forward API keys from your shell.
+
+```sh
+tracecraft workspace --local-dir "$HOME/.tracecraft/conversations" --live --open
+```
+
+Choose **Ask Claude Code + Codex**, enter a question, pick the first speaker
+and choose one to six turns. **Start live discussion** launches the first CLI.
+Each completed reply appears in the thread and goes to the next speaker.
+Try asking which database an agent should recall if you chose Postgres six
+months ago and switched to SQLite for the desktop app yesterday.
+
+- Each CLI starts in a temporary directory with tool restrictions. Tracecraft
+  sends the subject, mode, owner, authors, messages and evidence labels on
+  stdin. It does not fetch cited files or attach private sessions. Review
+  the whole thread before starting. Provider usage and data policies apply.
+- **Stop** cancels the current process and keeps finished replies. It cannot
+  recall a request already sent. Post your own reply, then choose **Continue**
+  to send the updated thread. A changed thread, failed login, invalid answer
+  or 150-second response timeout interrupts the run without automatic retries.
+- **Save decision** is a separate owner action. Discussion alone does not
+  publish a memory. A live reply label records which CLI supplied the message.
+  As with other thread data, trust depends on who can write to storage.
+- Keep the private link local. Anyone who can use it can spend account
+  allowances. Close the server with Ctrl+C. Launch it again with the same
+  directory to reopen saved plaintext conversations. Closing a browser tab
+  leaves the server running.
+
+This command uses the local identity `you` without loading a Tracecraft
+profile. For an existing private local profile, use `tracecraft workspace
+--live --open` and invite both `claude` and `codex` as separate participants
+in a thread you own. Live controls are disabled by default and unavailable
+in the synthetic demo and in S3 or Hugging Face workspaces.
+
 ## Start a private local project
 
 Use a new config path for this example. Initialization registers an identity,

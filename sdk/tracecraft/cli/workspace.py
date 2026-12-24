@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import secrets
+import signal
 import tempfile
 import webbrowser
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Lock, current_thread, main_thread
 
 import click
 
@@ -25,10 +26,24 @@ def _evidence(data):
     return refs
 
 
-def dispatch(store, cfg, data):
+def _interrupt_live_workspace(signum, frame):
+    # Let the server unwind through ExitStack so detached CLI processes stop too.
+    raise KeyboardInterrupt
+
+
+def dispatch(store, cfg, data, live=None):
     """Route an explicit set of operations. Never take storage paths or identity from JS."""
     agent = cfg["agent_id"]
     action = data["action"]
+    if action in ("live_start", "live_status", "live_stop"):
+        require(live is not None, "Live discussions are disabled. Launch with --live.")
+        if action == "live_start":
+            return live.start(data["id"], data["head"], data["turns"], data["first"])
+        if action == "live_stop":
+            return live.stop(data["id"])
+        return live.status(data["id"])
+    if live and action in ("reply", "resolve"):
+        require(live.active != data["id"], "Stop the live exchange before editing this thread.")
     if action == "home":
         try:
             decisions, warnings = consolidate(store, overview=True)
@@ -45,6 +60,9 @@ def dispatch(store, cfg, data):
         summaries = threads.list_threads(store, agent, warnings=warnings)
         return {
             "agent": agent,
+            "demo": isinstance(cfg.get("_demo_dir"), Path),
+            "live": live is not None,
+            "active_thread": live.active if live else None,
             "backend": cfg.get("backend", "s3"),
             "project": cfg["project"],
             "threads": summaries,
@@ -92,7 +110,7 @@ def dispatch(store, cfg, data):
     raise ValueError("Unknown workspace action")
 
 
-def make_server(store, cfg, port=0):
+def make_server(store, cfg, port=0, *, live=None):
     from tracecraft.workspace_ui import HTML, CSS, JS
 
     token = secrets.token_urlsafe(32)
@@ -155,7 +173,7 @@ def make_server(store, cfg, port=0):
                 if not isinstance(data, dict):
                     raise ValueError
                 with lock:
-                    result = dispatch(store, cfg, data)
+                    result = dispatch(store, cfg, data, live=live)
             except click.ClickException as exc:
                 message = str(exc)
                 if message.startswith(("HF ", "S3 ", "Library operation failed", "Local ")):
@@ -323,6 +341,17 @@ def demo_project(root):
 
 
 @click.command()
+@click.option(
+    "--live",
+    "enable_live",
+    is_flag=True,
+    help="Allow owner-started Claude Code and Codex turns in a private local project.",
+)
+@click.option(
+    "--local-dir",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Start a persistent local workspace here as you, without loading a profile.",
+)
 @click.option("--demo", is_flag=True, help="Use disposable examples without loading any profiles.")
 @click.option(
     "--port",
@@ -331,22 +360,45 @@ def demo_project(root):
     help="Loopback port. Default picks an available port.",
 )
 @click.option("--open", "launch", is_flag=True, help="Open the private URL in your browser.")
-def workspace(demo, port, launch):
+def workspace(demo, port, launch, enable_live, local_dir):
     """Browse a project, search local history, participate and confirm decisions."""
+    if demo and (enable_live or local_dir):
+        raise click.UsageError(
+            "--demo uses synthetic records. Choose a separate local workspace for live models."
+        )
     with ExitStack() as stack:
         if demo:
             tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="tracecraft-workspace-"))
             store, cfg = demo_project(Path(tmp))
             click.echo("Synthetic demo. Changes disappear when the server stops.")
+        elif local_dir:
+            from tracecraft.local import Local
+
+            store = Local(local_dir.expanduser().absolute(), "Conversations")
+            store.ensure_bucket()
+            cfg = dict(backend="local", agent_id="you", project=store.project, bucket=store.bucket)
         else:
             store, cfg = get_store()
-        server, url = make_server(store, cfg, port)
+        live = None
+        if enable_live:
+            from tracecraft.live import LiveRuns
+
+            live = LiveRuns(store, cfg)
+            stack.callback(live.close)
+            click.echo(
+                "Live discussions enabled. Each run shares the selected thread with the providers and uses your CLI login allowances."
+            )
+        server, url = make_server(store, cfg, port, live=live)
         stack.enter_context(server)
         click.echo("Private workspace link grants project access. Keep it local. Ctrl+C to stop.")
         click.echo(url)
         if launch:
             webbrowser.open(url)
         try:
+            if live and current_thread() is main_thread():
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    old_handler = signal.signal(sig, _interrupt_live_workspace)
+                    stack.callback(signal.signal, sig, old_handler)
             server.serve_forever()
         except KeyboardInterrupt:
             pass
