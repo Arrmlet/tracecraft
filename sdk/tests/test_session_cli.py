@@ -666,6 +666,96 @@ def test_partial_record_is_held_for_redaction(cli_env):
     assert result.exit_code == 1 and "shrank" in result.output
 
 
+@pytest.mark.parametrize("compacted", [False, True])
+def test_legacy_partial_cursor_never_uploads_a_secret_suffix(cli_env, compacted):
+    runner, cwd, sess, sid = cli_env
+    # v0.2.5 could commit part of a line. Its compacted manifests omitted cursor_range.
+    partial = b'{"key":"AKIAIOSFOD'
+    sess.write_bytes(partial)
+    size = len(partial)
+    part = {"seq": 0, "uuid": "1234abcd", "uploaded_bytes": size}
+    if compacted:
+        part["compacted_from"] = 2
+    else:
+        part["cursor_range"] = [0, size]
+    meta = {
+        "session_id": sid,
+        "harness": "claude-code",
+        "source_path": str(sess),
+        "total_source_bytes": size,
+        "total_uploaded_bytes": size,
+        "parts": [part],
+    }
+    prefix = f"{PROJECT}/sessions/claude-code/{sid}/"
+    client = boto3.client("s3")
+    client.put_object(Bucket=BUCKET, Key=prefix + "part-00000-1234abcd.jsonl", Body=partial)
+    client.put_object(Bucket=BUCKET, Key=prefix + "meta.json", Body=json.dumps(meta))
+    before = _bucket_keys()
+    for suffix in (b"", b'NN7EXAMPLE"}\n'):
+        sess.write_bytes(partial + suffix)
+        result = runner.invoke(cli, ["session", "mirror", "--cwd", str(cwd)])
+        assert result.exit_code == 1 and "partial JSONL record" in result.output
+        assert "AKIA" not in result.output and "EXAMPLE" not in result.output
+        assert _bucket_keys() == before and _get_meta(sid) == meta
+        assert not list(session_mod.STATE_DIR.glob("*.json"))
+
+
+@pytest.mark.parametrize("action", ["stop", "interrupt", "compact"])
+def test_manifest_updates_preserve_overlapping_uploads(cli_env, monkeypatch, action):
+    """Attempt a real flush just before the CLI publishes its updated manifest."""
+    fcntl = pytest.importorskip("fcntl")
+    runner, cwd, sess, sid = cli_env
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    for i in (1, 2):
+        with sess.open("a") as stream:
+            stream.write(json.dumps({"content": f"entry-{i}"}) + "\n")
+        assert runner.invoke(cli, cmd).exit_code == 0
+
+    store, cfg = session_mod.get_store()
+    monkeypatch.setattr(session_mod, "get_store", lambda: (store, cfg))
+    harness = session_mod.get_harness("claude-code")
+    session = harness.active_session(cwd)
+
+    def flush():
+        return session_mod.mirror_once(
+            store, cfg, harness, "claude-code", session, state_dir=session_mod.STATE_DIR
+        )
+
+    # Avoid blocking the test on a contended lock. Retry a deferred writer after release.
+    flock = fcntl.flock
+    monkeypatch.setattr(fcntl, "flock", lambda fd, op: flock(fd, op | fcntl.LOCK_NB))
+    put = store.put_json
+    deferred = False
+
+    def publish(key, meta):
+        nonlocal deferred
+        monkeypatch.setattr(store, "put_json", put)
+        with sess.open("a") as stream:
+            stream.write('{"content":"entry-3"}\n')
+        try:
+            assert flush()
+        except BlockingIOError:
+            deferred = True
+        put(key, meta)
+
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(store, "put_json", publish)
+    if action == "interrupt":
+        monkeypatch.setattr(session_mod.time, "sleep", interrupt)
+        args = [*cmd, "--follow"]
+    else:
+        args = ["session", action, sid]
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+    if deferred:
+        assert flush()
+    replay = runner.invoke(cli, ["session", "replay", sid])
+    assert replay.exit_code == 0 and "uncommitted" not in replay.output
+    assert all(replay.output.count(f"entry-{i}") == 1 for i in (1, 2, 3))
+
+
 def test_missing_committed_part_blocks_replay_append_and_compaction(cli_env):
     runner, cwd, sess, sid = cli_env
     cmd = ["session", "mirror", "--cwd", str(cwd)]

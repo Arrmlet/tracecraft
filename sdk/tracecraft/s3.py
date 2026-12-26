@@ -8,6 +8,7 @@ from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 
 from tracecraft.config import load_config
+from tracecraft.protocol import MEMORY_EDIT_BYTES
 
 
 class PreconditionFailed(Exception):
@@ -46,7 +47,7 @@ class S3:
 
     def replace_json(self, key, data, *, expected):
         """Bind a verified decision to the exact S3 object read in the same GET."""
-        current, etag = self._get_json(key, max_bytes=65536)
+        current, etag = self._get_json(key, max_bytes=MEMORY_EDIT_BYTES)
         if not etag or current != expected:
             raise PreconditionFailed(key)
         self.put_json(key, data, if_match=etag)

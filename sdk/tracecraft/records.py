@@ -11,7 +11,7 @@ from pathlib import Path
 
 import click
 
-from tracecraft.protocol import append_key, normalize_step_id, now_iso
+from tracecraft.protocol import MEMORY_BYTES, append_key, normalize_step_id, now_iso
 
 HISTORY_ROOT = "memory/_history/"
 MAX_LINKS = 8
@@ -115,8 +115,15 @@ def remember(
     }
     if source:
         doc["source"] = source
+    # All backends use the same indented JSON. The snapshot includes every
+    # field of the live object, plus the key. Check it before either write.
+    snapshot = {"key": key, **doc}
+    if len(json.dumps(snapshot, indent=2).encode()) > MEMORY_BYTES:
+        raise click.ClickException(
+            "Memory exceeds 64 KiB including metadata. Shorten the value or source."
+        )
     # The live object is authoritative. Interrupted writes can leave extra snapshots.
-    store.put_json(append_key(history_prefix(key), agent), {"key": key, **doc})
+    store.put_json(append_key(history_prefix(key), agent), snapshot)
     if create_only:
         store.put_json(path, doc, if_none_match=True)
     elif expected is not None:

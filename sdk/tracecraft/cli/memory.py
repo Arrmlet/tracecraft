@@ -7,7 +7,7 @@ import click
 
 from tracecraft.cli.knowledge import capture, recall_command
 from tracecraft.knowledge import candidates
-from tracecraft.protocol import direct_children
+from tracecraft.protocol import MEMORY_EDIT_BYTES, direct_children
 from tracecraft.records import HISTORY_ROOT, checkout, history_prefix, memory_path, remember
 from tracecraft.replay import printable
 from tracecraft.store import get_store
@@ -84,7 +84,12 @@ def memory_set(key, value, source, if_version):
     """Set a shared fact. Each update leaves a snapshot before replacing the live value."""
     memory_path(key)
     store, cfg = get_store()
-    old = store.get_json(memory_path(key), max_bytes=65536)
+    try:
+        old = store.get_json(memory_path(key), max_bytes=MEMORY_EDIT_BYTES)
+    except (ValueError, RecursionError) as exc:
+        raise click.ClickException(
+            "Current memory is invalid or exceeds 1 MiB. Inspect the stored record first."
+        ) from exc
     if old is not None and not isinstance(old, dict):
         raise click.ClickException("Invalid current memory. Inspect the stored record first.")
     if if_version is not None and (not old or old.get("version") != if_version):

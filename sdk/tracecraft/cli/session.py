@@ -6,6 +6,7 @@ import json
 import math
 import time
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ from tracecraft.harness import REGISTRY, get_harness
 from tracecraft.mirror import (
     _lines,
     _parts,
+    _session_lock,
     committed_parts,
     endpoint,
     listed_parts,
@@ -67,12 +69,10 @@ def _resolve_session(harness, harness_name, cwd, session_id):
     return sess
 
 
-def _mark_ended(store, harness_name, session_id):
-    key = session_prefix(harness_name, session_id) + "meta.json"
-    meta = store.get_json(key)
+def _mark_ended(store, prefix, meta):
     if meta and not meta.get("ended_at"):
         meta["ended_at"] = now_iso()
-        store.put_json(key, meta)
+        store.put_json(prefix + "meta.json", meta)
         return True
     return False
 
@@ -211,7 +211,12 @@ def mirror(
         if not follow and not all_sessions:
             raise
         click.echo("\nstopping…")
-        marked = sum(_mark_ended(store, harness_name, sid) for sid in seen)
+        marked = 0
+        for sid in seen:
+            # A session still waiting for its first complete line has no manifest.
+            with _locked_recording(store, cfg, sid, harness_name, missing_ok=True) as recording:
+                prefix, meta, _ = recording
+                marked += _mark_ended(store, prefix, meta)
         click.echo(f"marked {marked} session(s) ended")
     click.echo(f"{len(seen)} session(s) checked · {uploaded} part(s) uploaded this run")
 
@@ -253,7 +258,7 @@ def list_(harness_filter, limit, sort_by):
         )
 
 
-def _recording(store, sid, harness):
+def _recording_prefix(store, sid, harness):
     """Avoid selecting another harness when session IDs collide."""
     session_prefix(harness or "unknown", sid)
     if harness:
@@ -271,12 +276,27 @@ def _recording(store, sid, harness):
         if not matches:
             raise click.ClickException(f"session not found: {sid}")
         prefix = session_prefix(matches[0].split("/")[1], sid)
+    return prefix
+
+
+def _metadata(store, prefix, *, missing_ok=False):
     meta = store.get_json(prefix + "meta.json")
     if meta is None:
-        raise click.ClickException(f"session not found: {sid}")
+        if missing_ok:
+            return None
+        raise click.ClickException(f"session not found: {prefix.split('/')[2]}")
     if not isinstance(meta, dict):
         raise click.ClickException("Invalid session metadata")
-    return prefix, meta
+    return meta
+
+
+@contextmanager
+def _locked_recording(store, cfg, sid, harness, *, missing_ok=False):
+    """Resolve the harness first, then hold the mirror lock from read through publication."""
+    prefix = _recording_prefix(store, sid, harness)
+    path = state_path(STATE_DIR, cfg, prefix.split("/")[1], sid)
+    with _session_lock(path):
+        yield prefix, _metadata(store, prefix, missing_ok=missing_ok), path
 
 
 @session.command("show")
@@ -288,7 +308,8 @@ def _recording(store, sid, harness):
 def show(session_id, harness, tail):
     """Inspect metadata and check that the committed parts are present."""
     store, _ = get_store()
-    prefix, meta = _recording(store, session_id, harness)
+    prefix = _recording_prefix(store, session_id, harness)
+    meta = _metadata(store, prefix)
     click.echo(json.dumps(meta, indent=2))
     keys = committed_parts(meta, prefix, listed_parts(store, prefix))
     if tail:
@@ -326,7 +347,8 @@ def replay(session_id, harness, local_file, tail, tools):
             display(stream)
         return
     store, _ = get_store()
-    prefix, meta = _recording(store, session_id, harness)
+    prefix = _recording_prefix(store, session_id, harness)
+    meta = _metadata(store, prefix)
     keys = committed_parts(meta, prefix, listed_parts(store, prefix))
     display(_lines(store, meta, keys))
 
@@ -337,12 +359,10 @@ def replay(session_id, harness, local_file, tail, tools):
 def stop(session_id, harness):
     """Mark a recording ended and clear its local state. Stop live followers with Ctrl-C."""
     store, cfg = get_store()
-    prefix, _ = _recording(store, session_id, harness)
-    name = prefix.split("/")[1]
-    marked = _mark_ended(store, name, session_id)
-    path = state_path(STATE_DIR, cfg, name, session_id)
-    had_state = path.exists()
-    path.unlink(missing_ok=True)
+    with _locked_recording(store, cfg, session_id, harness) as (prefix, meta, path):
+        marked = _mark_ended(store, prefix, meta)
+        had_state = path.exists()
+        path.unlink(missing_ok=True)
     click.echo(
         f"stopped session={session_id}  state_cleared={had_state}  meta_marked_ended={marked}"
     )
@@ -360,8 +380,12 @@ def stop(session_id, harness):
 )
 def compact(session_id, harness, keep_tail):
     """Merge committed parts. Pause other writers for this session before compacting."""
-    store, _ = get_store()
-    prefix, meta = _recording(store, session_id, harness)
+    store, cfg = get_store()
+    with _locked_recording(store, cfg, session_id, harness) as (prefix, meta, _):
+        _compact(store, session_id, prefix, meta, keep_tail)
+
+
+def _compact(store, session_id, prefix, meta, keep_tail):
     keys = committed_parts(meta, prefix, listed_parts(store, prefix))
     count = max(0, len(keys) - keep_tail)
     if count < 2:
