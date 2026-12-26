@@ -279,7 +279,7 @@ def advance(store, cfg, task, status, *, memory_keys=(), **data):
     if status == "submitted":
         _require(actor == prev["assignee"], "Only the assignee can submit this task.")
         _links(memory_keys)
-        current = checkout(Path.cwd())
+        current = checkout(Path.cwd(), strict=True)
         _require(
             not current.get("dirty"),
             "Review requires a clean working tree matching the implementation.",
@@ -302,9 +302,14 @@ def advance(store, cfg, task, status, *, memory_keys=(), **data):
         _require(not blocked, "Blocked by " + ", ".join(blocked))
     if status == "approved":
         submission = row["submission"]
-        if "revision" in submission:
+        current = checkout(Path.cwd(), strict=True)
+        if current or "revision" in submission:
             _require(
-                revision_check(submission, checkout(Path.cwd())) == "matches",
+                "revision" in submission,
+                "Submission has no Git revision. Request a new submission from a clean checkout.",
+            )
+            _require(
+                revision_check(submission, current) == "matches",
                 "Review the submitted revision in a clean checkout.",
             )
         _require(not _changed(store, row), "Linked decision changed. Request changes and resubmit.")

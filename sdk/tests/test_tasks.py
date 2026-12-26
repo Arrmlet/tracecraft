@@ -160,23 +160,24 @@ def test_invalid_delegation_has_no_side_effects(project):
     assert not project.list_keys("tasks/")
 
 
-def test_submit_and_approval_check_git_checkout(project, tmp_path, monkeypatch):
-    def git(*args):
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=Demo",
-                "-c",
-                "user.email=demo@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                *args,
-            ],
-            check=True,
-            capture_output=True,
-        )
+def git(*args):
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Demo",
+            "-c",
+            "user.email=demo@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+    )
 
+
+def test_submit_and_approval_check_git_checkout(project, tmp_path, monkeypatch):
     git("init", "-q")
     source = Path("contract")
     source.write_text("dollars")
@@ -200,6 +201,45 @@ def test_submit_and_approval_check_git_checkout(project, tmp_path, monkeypatch):
     review(sid, "--approve", error="submitted revision")
     git("checkout", "-q", "--detach", submission["revision"])
     review(sid, "--approve")
+
+
+def test_git_failure_blocks_transitions_but_allows_inspection(project, monkeypatch):
+    git("init", "-q")
+    start()
+    run("dev", *SUBMIT, error="inspect Git")  # No commit yet.
+    git("commit", "--allow-empty", "-qm", "Initial")
+    Path("nested").mkdir()
+    monkeypatch.chdir("nested")
+    source = Path("changed")
+    source.write_text("dirty")
+    original = subprocess.run
+
+    def timeout_status(args, **kwargs):
+        if "status" in args:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return original(args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", timeout_status)
+        run("dev", *SUBMIT, error="inspect Git")
+    assert show(project, "api")["status"] == "in_progress"
+    source.unlink()
+    sid = run("dev", *SUBMIT)["submission"]["id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", timeout_status)
+        assert show(project, "api")["revision_check"] == "unknown"
+        review(sid, "--approve", error="inspect Git")
+    assert show(project, "api")["status"] == "submitted"
+    review(sid, "--approve")
+
+
+def test_git_review_cannot_approve_unpinned_submission(project):
+    start()
+    sid = run("dev", *SUBMIT)["submission"]["id"]
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "Initial")
+    review(sid, "--approve", error="revision")
+    review(sid, "--request-changes")
 
 
 @pytest.mark.parametrize("backend", ["s3", "hf"])

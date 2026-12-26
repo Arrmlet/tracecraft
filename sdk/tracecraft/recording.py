@@ -143,7 +143,10 @@ def _capture(transcript, session, harness, cfg, destination):
             "host": harness,
         }
     )
-    candidates = extract(chunk.decode("utf-8"), format=harness, source=f"{harness}.jsonl")
+    # Distinguish equal line numbers across sessions without publishing a
+    # native session ID, project path or full local checkpoint identifier.
+    source = f"{harness}.{scope[:24]}.jsonl"
+    candidates = extract(chunk.decode("utf-8"), format=harness, source=source)
     if not candidates:
         return
     directory = Path.home() / ".tracecraft" / "memory-checkpoints"

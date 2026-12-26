@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import uuid
 from pathlib import Path
@@ -16,11 +17,25 @@ HISTORY_ROOT = "memory/_history/"
 MAX_LINKS = 8
 
 
-def checkout(path: Path | None) -> dict:
-    """Only inspect a caller-selected checkout. Never run a command from a record."""
+def _has_checkout(path: Path) -> bool:
+    if "GIT_DIR" in os.environ or "GIT_WORK_TREE" in os.environ:
+        return True
+    for root in (path, *path.parents):
+        try:
+            (root / ".git").lstat()  # Worktrees use a file. A broken link is also an error.
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def checkout(path: Path | None, *, strict=False) -> dict:
+    """Inspect only a caller-selected path. Task writes must distinguish Git errors from no repo."""
     if path is None:
         return {}
     try:
+        if strict and not _has_checkout(path):
+            return {}
 
         def git(*args):
             return subprocess.run(
@@ -34,7 +49,11 @@ def checkout(path: Path | None) -> dict:
         head = git("rev-parse", "--verify", "HEAD").decode("ascii")
         dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
         return {"revision": head, "dirty": dirty}
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        if strict:
+            raise click.ClickException(
+                "Could not inspect Git. Verify HEAD and git status before retrying."
+            ) from exc
         return {}
 
 

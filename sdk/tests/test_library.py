@@ -185,6 +185,43 @@ def test_other_local_adapters_and_claude_cwd_guard(cfg, tmp_path):
     }
 
 
+def test_failed_hermes_message_read_preserves_import(cfg, monkeypatch):
+    hermes = Path.home() / ".hermes"
+    hermes.mkdir()
+    db = sqlite3.connect(hermes / "state.db")
+    try:
+        db.executescript("""
+            CREATE TABLE sessions(id, started_at);
+            INSERT INTO sessions VALUES('c', 0);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role, content);
+            INSERT INTO messages VALUES (1, 'c', 'user', 'Currency');
+        """)
+        args = ("import", "--harness", "hermes", "--session-id", "c")
+        invoke(*args)
+        (row,) = library.search(cfg, "Currency")
+        db.execute("ALTER TABLE messages RENAME TO unavailable")
+        assert "Library operation failed" in invoke(*args, success=False)
+        assert library.search(cfg, "Currency") == [row]
+        db.executescript("""
+            ALTER TABLE unavailable RENAME TO messages;
+            DELETE FROM messages;
+        """)
+        # A concurrent prune can remove a session between discovery and the read.
+        with monkeypatch.context() as patch:
+            harness = library.get_harness("hermes")
+            sessions = harness.discover(Path.cwd())
+            patch.setattr(harness, "discover", lambda cwd: sessions)
+            patch.setattr(library, "get_harness", lambda name: harness)
+            db.executescript("DELETE FROM sessions;")
+            invoke(*args, success=False)
+            assert library.search(cfg, "Currency") == [row]
+        db.executescript("INSERT INTO sessions VALUES('c', 0);")
+        invoke(*args)
+        assert not library.search(cfg, "Currency")  # A readable empty session is valid.
+    finally:
+        db.close()
+
+
 def test_manifest_consistency_and_incremental_refresh(cfg, monkeypatch):
     store = store_from_config(cfg)
     prefix = "sessions/hermes/id/"
@@ -210,6 +247,14 @@ def test_manifest_consistency_and_incremental_refresh(cfg, monkeypatch):
     assert library.search(cfg, "initial") and not library.search(cfg, "replacement")
 
 
+def test_exact_search_uses_index_tokenization(cfg):
+    store = store_from_config(cfg)
+    remember(store, "alex", "address", "Straße")
+    library.index(store, cfg)
+    (match,) = library.search(cfg, "Straße")
+    assert match["body"] == "Straße"
+
+
 def test_offline_hybrid_search_and_query_validation(cfg, tmp_path):
     store = store_from_config(cfg)
     remember(store, "alex", "car", "vehicle")
@@ -218,7 +263,7 @@ def test_offline_hybrid_search_and_query_validation(cfg, tmp_path):
     assert not library.search(cfg, "automobile")
     vectors = tmp_path / "word.vec"
     vectors.write_text("3 2\nautomobile 1 0\nvehicle 0.9 0.1\nsail 0 1\n")
-    (result,) = json.loads(invoke("search", "automobile", "--vectors", str(vectors), "--json"))
+    (result,) = json.loads(invoke("search", "Automobile", "--vectors", str(vectors), "--json"))
     assert result["source"] == "car"
     assert (
         json.loads(invoke("search", "car:* OR '", "--limit", "1", "--json"))[0]["source"] == "car"

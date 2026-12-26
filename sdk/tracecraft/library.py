@@ -17,7 +17,7 @@ from pathlib import Path
 import click
 
 from tracecraft.extract import extract
-from tracecraft.harness import get_harness
+from tracecraft.harness import HermesHarness, get_harness
 from tracecraft.knowledge import _from_path
 from tracecraft.mirror import (
     PART_RE,
@@ -289,7 +289,10 @@ def import_sessions(cfg, name, *, session_ids=(), cwd=None, all_sessions=False):
 
     def selected():
         for sid, session in chosen.items():
-            data, _ = harness.read_new(session, 0)
+            if isinstance(harness, HermesHarness):
+                data, _ = harness.read_new(session, 0, require_session=True)
+            else:
+                data, _ = harness.read_new(session, 0)
             if name == "claude-code":
                 _check_claude_project(session, data)
             yield (
@@ -381,13 +384,15 @@ def search(cfg, query, *, limit=10, kind=None, vectors=None):
     """Search offline with BM25 and optional reciprocal rank fusion over semantic neighbors."""
     if not 1 <= limit <= 100 or kind not in (None, *KINDS):
         raise click.ClickException("Invalid search kind or limit.")
-    terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))
+    # Let the index's tokenizer normalize both sides. Python casefold expands
+    # words such as Straße to strasse, which FTS5 indexes as a different term.
+    terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query)))
     if not terms or len(terms) > 32 or len(query) > 1024:
         raise click.ClickException("Use 1–32 search words and at most 1024 characters.")
     with _open(cfg) as db:
         if db is None:
             return []
-        neighbors = _expand(db, terms, vectors) if vectors else []
+        neighbors = _expand(db, {word.casefold() for word in terms}, vectors) if vectors else []
         scores = defaultdict(float)
         results = {}
         for words, weight in ((terms, 1.0), (neighbors, 0.75)):

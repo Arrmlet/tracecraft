@@ -72,7 +72,11 @@ def _load_candidates(store, paths):
         doc, expected = _check(store.get_json(path, max_bytes=65536))
         if path != expected:
             raise click.ClickException("Candidate content does not match its address.")
-        observations.setdefault((doc["kind"], doc["value"]), doc)
+        # Preserve every distinct citation while counting one candidate per claim.
+        # Keep the first source for existing readers and short context budgets.
+        row = observations.setdefault((doc["kind"], doc["value"]), {**doc, "sources": []})
+        if doc["source"] not in row["sources"]:
+            row["sources"].append(doc["source"])
     return observations
 
 

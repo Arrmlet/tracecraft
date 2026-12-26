@@ -201,7 +201,10 @@ def _append(store, cfg, name, row, action, **data):
     slot = len(row.get("messages", []))
     _apply(row, event)
     require(len(json.dumps(event, indent=2).encode()) <= _LIMIT, "Thread event exceeds 32 KiB.")
-    # HF has no conditional creation. Keep concurrent writes visible as a fork.
+    # HF slots have unique filenames. A conditional PUT alone cannot detect a
+    # repeated start. Preserve the post-write check for genuine concurrent starts.
+    if hf and action == "start":
+        require(not store.list_keys(f"threads/{name}/"), "Thread already exists. Use a new ID.")
     suffix = "-" + uuid4().hex if hf else ""
     try:
         store.put_json(f"threads/{name}/{slot:03d}{suffix}.json", event, if_none_match=True)

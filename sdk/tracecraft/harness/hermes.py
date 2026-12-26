@@ -126,19 +126,31 @@ class HermesHarness:
             conn.close()
         return int(row["m"]) if row and row["m"] is not None else 0
 
-    def read_new(self, session: Session, cursor: int) -> tuple[bytes, int]:
+    def read_new(
+        self, session: Session, cursor: int, *, require_session: bool = False
+    ) -> tuple[bytes, int]:
         """Synthesize JSONL for messages with id > cursor; return (bytes, new_cursor)."""
         if cursor < 0:
             raise ValueError(f"cursor must be non-negative, got {cursor}")
-        if not self.db_path.exists():
+        if not require_session and not self.db_path.exists():
             return b"", cursor
         conn = _connect_ro(self.db_path)
         try:
+            if require_session:
+                # Import replaces a snapshot. Check that the session still exists
+                # in the same SQLite read transaction as its messages.
+                conn.execute("BEGIN")
+                if not conn.execute(
+                    "SELECT 1 FROM sessions WHERE id = ?", (session.session_id,)
+                ).fetchone():
+                    raise ValueError("Hermes session disappeared during import")
             rows = conn.execute(
                 "SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC",
                 (session.session_id, cursor),
             ).fetchall()
         except sqlite3.Error:
+            if require_session:
+                raise
             return b"", cursor
         finally:
             conn.close()

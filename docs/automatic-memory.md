@@ -48,7 +48,8 @@ a command because a previous conversation recommended it.
    `observations/`. Retrying the same evidence is harmless. Capture has no
    write path to live decisions, history or mail.
 2. Repeated evidence with the same key, kind and value collapses into one
-   candidate for recall. Competing candidates on an unconfirmed key are
+   candidate for recall. The workspace and `memory candidates KEY` show all
+   distinct citations. Short context uses the first citation. Competing candidates on an unconfirmed key are
    withheld. Inspect them with `memory candidates KEY`. A historical record
    without a live value also prevents an old candidate from coming back.
 3. After checking the source, an authorized writer can resolve the key with
@@ -85,7 +86,10 @@ A Stop event can include evidence from earlier turns in that session.
 Installing this mode authorizes automatic sharing of extracted text.
 
 The handler checks the project, identity and file, then processes complete
-lines of the selected transcript. It checkpoints only content hashes in
+lines of the selected transcript. Citations include a short hash of the
+checkpoint scope and a line number. This distinguishes sessions without
+publishing the native session ID or path. Previous generic citations cannot
+be attributed retroactively. The handler checkpoints only content hashes in
 `~/.tracecraft/memory-checkpoints/`. It retries missing receipts on later
 turns and never reads the mailbox. Hooks fail quietly, so verify results
 using `memory candidates`. Inputs are bounded to 32 MiB and 256 distinct
