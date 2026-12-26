@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
@@ -287,7 +288,7 @@ def _idle(name):
 
 
 class LiveRuns:
-    """One foreground conversation per local workspace. No automatic retries."""
+    """One foreground conversation per local project. No automatic retries."""
 
     def __init__(self, store, cfg, *, responder=None):
         require(
@@ -315,11 +316,22 @@ class LiveRuns:
             return self._states.get(name, _idle(name)).copy()
 
     def start(self, name, head, turns, first):
+        import fcntl
+
         require(type(turns) is int and 1 <= turns <= 6, "Choose one to six turns.")
         require(first in PROVIDERS, "Choose Claude Code or Codex.")
-        with self._lock:
+        with self._lock, ExitStack() as lease:
             require(not self._closed, "Workspace is closing.")
             require(self._active is None, "Another conversation is running. Stop it first.")
+            # Claim the run before checking the head. Lock a separate directory so
+            # ordinary Local writes (including our own replies) can still publish.
+            fd = lease.enter_context(self.store._directory((".live",), create=True))
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise click.ClickException(
+                    "A live discussion is running in another workspace. Stop it there first."
+                ) from exc
             row = threads.read_exchange(self.store, self.cfg["agent_id"], name)
             require(
                 row["owner"] == self.cfg["agent_id"], "Only the owner can start a live exchange."
@@ -334,11 +346,16 @@ class LiveRuns:
                 "Insufficient replies left in this thread.",
             )
             state = dict(_idle(name), status="running", active=first, turns=turns, head=head)
+            cancel = Event()
+            worker = Thread(target=self._drive, args=(state, cancel), daemon=True)
+            worker.start()
+            # Validation and thread startup failures automatically release the
+            # lease. The worker takes this same mutex before updating state or exiting.
+            self._lease = lease.pop_all()
+            self._worker = worker
+            self._cancel = cancel
             self._active = name
             self._states[name] = state
-            self._cancel = Event()
-            self._worker = Thread(target=self._drive, args=(state, self._cancel), daemon=True)
-            self._worker.start()
             return state.copy()
 
     def _drive(self, state, cancel):
@@ -349,30 +366,34 @@ class LiveRuns:
                 if cancel.is_set():
                     break
                 row = threads.read_exchange(self.store, self.cfg["agent_id"], name)
+                if cancel.is_set():
+                    break
                 if row["head"] != state["head"]:
                     raise ProviderError(
                         "Thread changed. Review the latest messages before continuing."
                     )
                 provider = state["active"]
                 result = self.responder(provider, row, cancel)
+                if cancel.is_set():
+                    break
+                # A completed answer may already be publishing when Stop arrives.
+                # Keep the control mutex free so no subsequent turn can start.
+                cfg = dict(self.cfg, agent_id=provider)
+                try:
+                    updated = threads.reply(
+                        self.store,
+                        cfg,
+                        name,
+                        body=result["body"],
+                        head=state["head"],
+                        provider=provider,
+                        model=result.get("model"),
+                    )
+                except click.ClickException as exc:
+                    raise ProviderError(
+                        "Could not post the reply. Check the thread for changes or blocked content."
+                    ) from exc
                 with self._lock:
-                    if cancel.is_set():
-                        break
-                    cfg = dict(self.cfg, agent_id=provider)
-                    try:
-                        updated = threads.reply(
-                            self.store,
-                            cfg,
-                            name,
-                            body=result["body"],
-                            head=state["head"],
-                            provider=provider,
-                            model=result.get("model"),
-                        )
-                    except click.ClickException as exc:
-                        raise ProviderError(
-                            "Could not post the reply. Check the thread for changes or blocked content."
-                        ) from exc
                     state.update(
                         head=updated["head"],
                         completed=state["completed"] + 1,
@@ -390,6 +411,7 @@ class LiveRuns:
                     status="stopped" if cancel.is_set() else "error" if error else "complete",
                 )
                 self._active = None
+                self._lease.close()
 
     def stop(self, name):
         threads.thread_id(name)

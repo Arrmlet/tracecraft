@@ -7,7 +7,7 @@ import secrets
 import signal
 import tempfile
 import webbrowser
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, current_thread, main_thread
@@ -172,7 +172,10 @@ def make_server(store, cfg, port=0, *, live=None):
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise ValueError
-                with lock:
+                # These two operations use only the runner's own mutex. Never
+                # queue cancellation behind an archive refresh or storage read.
+                control = data.get("action") in ("live_stop", "live_status")
+                with nullcontext() if control else lock:
                     result = dispatch(store, cfg, data, live=live)
             except click.ClickException as exc:
                 message = str(exc)

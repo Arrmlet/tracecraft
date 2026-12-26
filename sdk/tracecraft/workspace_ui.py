@@ -252,6 +252,7 @@ body[aria-busy] #refresh { background: var(--active); }
 .live button { margin-left: auto; flex: none; }
 .live strong { font-size: 14px; font-weight: 560; }
 .live .sub { display: block; }
+dialog > .live { position: sticky; top: 0; z-index: 1; border-radius: 8px; margin-bottom: 12px; }
 .stop { color: var(--error); }
 .stop::before { content: ""; width: 8px; height: 8px; border-radius: 1px; background: currentColor; }
 .speaker { color: var(--accent); }
@@ -467,7 +468,11 @@ async function run(task, scope = null) {
   feedback.textContent = '';
   document.body.setAttribute('aria-busy', 'true');
   $('refresh').disabled = true;
-  if (scope) scope.inert = true;
+  // Inert dialogs would also disable their independent live Stop control.
+  const pending = scope?.tagName === 'DIALOG'
+    ? scope.querySelectorAll(':scope > :not(.live, [role=alert])')
+    : scope ? [scope] : [];
+  pending.forEach(node => node.inert = true);
   try {
     await task();
   } catch (error) {
@@ -475,7 +480,7 @@ async function run(task, scope = null) {
     out.hidden = false;
     out.textContent = error.message || 'Request failed. Refresh and try again.';
   } finally {
-    if (scope) scope.inert = false;
+    pending.forEach(node => node.inert = false);
     $('refresh').disabled = false;
     document.body.removeAttribute('aria-busy');
     $('filter').disabled = !home;
@@ -554,6 +559,7 @@ function status(t) {
 // Only the explicit confirmation in the live dialog starts an agent.
 const providers = {claude: 'Claude Code', codex: 'Codex'};
 let job = null;
+let stopping = false;
 function eligible(t) {
   return home?.live && !home.demo && t?.owner === home.agent &&
     !Object.hasOwn(providers, t.owner) && t.participants.includes('claude') && t.participants.includes('codex');
@@ -569,19 +575,35 @@ function speaker(name) {
 }
 function stopButton() {
   const id = job.id;
-  const b = button('Stop', () => run(async () => {
-    b.disabled = true;
+  // Stop remains available while a navigation, search or import is pending.
+  const b = button('Stop', async () => {
+    if (stopping || !running() || job.id !== id) return;
+    stopping = true;
+    epoch++;
+    paintLive();
     try {
-      job = await api('live_stop', {id});
-      if (!running() && thread?.id === id) await read(id, false);
+      const state = await api('live_stop', {id});
+      if (job?.id === id && running()) job = state;
+    } catch (error) {
+      const out = document.querySelector('dialog[open] [role=alert]') || $('feedback');
+      out.hidden = false;
+      out.textContent = error.message || 'Could not stop the discussion. Try again.';
     } finally {
+      stopping = false;
       paintLive();
     }
-  }), 'stop');
-  b.disabled = job.status === 'stopping';
+  }, 'stop');
+  b.disabled = stopping || job.status === 'stopping';
   return b;
 }
 function paintLive() {
+  for (const dialog of document.querySelectorAll('dialog')) {
+    dialog.querySelector('.live')?.remove();
+    if (running()) {
+      const label = stopping || job.status === 'stopping' ? 'Stopping discussion…' : 'Live discussion';
+      dialog.prepend(el('div', 'live', span(label), stopButton()));
+    }
+  }
   const background = $('backgroundRun');
   const offscreen = memory || job?.id !== thread?.id ||
     (narrow.matches && !document.body.classList.contains('reading'));
@@ -905,7 +927,7 @@ document.addEventListener('keydown', watchAgain);
 async function watchLive() {
   if (!running() && Date.now() > watchUntil) return;
   const id = running() ? job.id : !memory && eligible(thread) && thread.status === 'open' ? thread.id : null;
-  if (!id || busy || document.hidden) return;
+  if (!id || busy || stopping || document.hidden) return;
   const started = epoch;
   try {
     const state = await api('live_status', {id});

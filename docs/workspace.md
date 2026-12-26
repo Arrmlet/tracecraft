@@ -27,7 +27,9 @@ months ago and switched to SQLite for the desktop app yesterday.
   sends the subject, mode, owner, authors, messages and evidence labels on
   stdin. It does not fetch cited files or attach private sessions. Review
   the whole thread before starting. Provider usage and data policies apply.
-- **Stop** cancels the current process and keeps finished replies. It cannot
+- Only one exchange can run per local project across workspace servers.
+  Use **Stop** in the workspace that started it, even during an index update.
+  This cancels the current process and keeps finished replies. It cannot
   recall a request already sent. Post your own reply, then choose **Continue**
   to send the updated thread. A changed thread, failed login, invalid answer
   or 150-second response timeout interrupts the run without automatic retries.
