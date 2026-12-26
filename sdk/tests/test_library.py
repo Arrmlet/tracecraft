@@ -4,6 +4,7 @@ import importlib
 import json
 import os
 import sqlite3
+import unicodedata
 from pathlib import Path
 
 import click
@@ -247,12 +248,14 @@ def test_manifest_consistency_and_incremental_refresh(cfg, monkeypatch):
     assert library.search(cfg, "initial") and not library.search(cfg, "replacement")
 
 
-def test_exact_search_uses_index_tokenization(cfg):
+@pytest.mark.parametrize("word", ["Straße", "école", "Київ", "한글"])
+def test_exact_search_uses_index_tokenization(cfg, word):
+    term = unicodedata.normalize("NFD", word)
     store = store_from_config(cfg)
-    remember(store, "alex", "address", "Straße")
+    remember(store, "alex", "address", term)
     library.index(store, cfg)
-    (match,) = library.search(cfg, "Straße")
-    assert match["body"] == "Straße"
+    (match,) = library.search(cfg, term)
+    assert match["body"] == term
 
 
 def test_offline_hybrid_search_and_query_validation(cfg, tmp_path):
@@ -269,6 +272,7 @@ def test_offline_hybrid_search_and_query_validation(cfg, tmp_path):
         json.loads(invoke("search", "car:* OR '", "--limit", "1", "--json"))[0]["source"] == "car"
     )
     invoke("search", "!!!", success=False)
+    invoke("search", "\u0301", success=False)
     vectors.write_text("2 2\nvehicle nan 1\nautomobile 0 1\n")
     invoke("search", "automobile", "--vectors", str(vectors), success=False)
 
