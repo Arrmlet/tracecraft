@@ -209,6 +209,20 @@ def test_private_hf_and_fork_detection(project, monkeypatch):
         threads.list_threads(store, "lead")
 
 
+def test_hf_duplicate_start_preserves_thread_and_index(project, monkeypatch):
+    store, cfg = project
+    cfg["backend"] = "hf"
+    monkeypatch.setattr(store, "bucket_privacy", lambda: True, raising=False)
+    begin(store, cfg, name="design-more")
+    head = begin(store, cfg)["head"]
+    before = store.list_keys("threads/design/")
+    with pytest.raises(click.ClickException, match="already exists"):
+        begin(store, cfg)
+    assert store.list_keys("threads/design/") == before
+    assert threads.show(store, "lead", "design")["head"] == head
+    assert index(store, cfg)["updated"] == 2
+
+
 @mock_aws
 def test_s3_round_trip(monkeypatch):
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")

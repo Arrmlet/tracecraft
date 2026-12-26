@@ -67,7 +67,7 @@ def _has_legacy_state(path, harness_name, session_id):
 
 @contextlib.contextmanager
 def _session_lock(state_file):
-    """Serialize local hook and CLI flushes, including first-destination checks."""
+    """Serialize local manifest changes and first-destination checks per session."""
     state_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         import fcntl
@@ -140,6 +140,7 @@ def committed_parts(meta, prefix, listed):
             not isinstance(bounds, list)
             or len(bounds) != 2
             or any(type(v) is not int for v in bounds)
+            or bounds[0] < 0
             or (offset is not None and bounds[0] != offset)
             or bounds[1] < bounds[0]
         ):
@@ -188,6 +189,20 @@ def source_cursor(meta, harness_name):
     if harness_name != "hermes" and type(total) is int and total >= 0:
         return total
     raise click.ClickException("This older compacted session has no recoverable source cursor")
+
+
+def _check_record_boundary(harness, sess, cursor):
+    # v0.2.5 could commit half a token. Redacting just the suffix cannot protect
+    # the reassembled line. Use the pinned stream for hooks that already opened it.
+    pinned = getattr(harness, "stream", None)
+    source = contextlib.nullcontext(pinned) if pinned is not None else sess.path.open("rb")
+    with source as stream:
+        stream.seek(cursor - 1)
+        if stream.read(1) != b"\n":
+            raise click.ClickException(
+                "Cannot resume at a partial JSONL record. Mirror the complete source from "
+                "the beginning in a new project using --session-id and --allow-new-destination."
+            )
 
 
 def upload_part(store, prefix, seq, body):
@@ -269,6 +284,8 @@ def mirror_once(
         size = harness.size(sess)
         if size < cursor:
             raise click.ClickException("Session source shrank below the committed cursor")
+        if cursor and harness_name != "hermes":
+            _check_record_boundary(harness, sess, cursor)
         if existing and not path.exists():
             _save_state(path, sess, harness_name, cursor)
         if size == cursor:

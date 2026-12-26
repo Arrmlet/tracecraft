@@ -67,13 +67,15 @@ tracecraft session mirror --harness codex --session-id SESSION_ID --dry-run
 tracecraft session mirror --harness codex --session-id SESSION_ID --allow-new-destination
 ```
 
+If a legacy recording ends inside a JSONL line, Tracecraft refuses to append. Joining two separately filtered fragments could expose a credential. Keep the original transcript, choose a fresh private project, then use the commands above to record it from the beginning. The old recording stays unchanged.
+
 A checkpoint is a local convenience. Deleting it removes that destination reminder. A fresh machine cannot know where a transcript was previously mirrored. When a recording already exists in storage, Tracecraft checks its identity and source path, and derives the cursor from the manifest to avoid repeating earlier records. An old compacted Hermes recording may have no recoverable row ID. In that case, retain it as an archive and choose a separate destination for a fresh copy.
 
 ## Storage and maintenance
 
 Each project contains `sessions/<harness>/<session-id>/meta.json` and numbered `part-00000-<uuid8>.jsonl` objects. A part is uploaded before its entry is committed to metadata. A crash can leave unreferenced objects. The reader warns and excludes them from playback. Verify the local source and re-run the mirror to commit any pending records. Orphan objects still contain data and count towards storage and retention.
 
-Use one writer per session. Local POSIX locks serialize concurrent mirror invocations on a single machine. There is no distributed transaction across objects. Pause live followers and recording hooks before maintenance.
+Use one writer per session. On POSIX, mirror, stop and compact share a lock when using the same local state directory. There is no distributed transaction across objects. Pause live followers and recording hooks before maintenance.
 
 ```bash
 tracecraft session compact SESSION_ID --keep-tail 1

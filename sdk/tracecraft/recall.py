@@ -65,7 +65,8 @@ def recall(records, query, *, files=(), limit=3, budget=512, count_tokens=None):
     docs = []
     df = Counter()
     for row in records:
-        sources = {_path(s) for s in [row.get("source", ""), *row.get("files", [])] if s}
+        refs = row.get("sources") or [row.get("source")]
+        sources = {_path(s) for s in [*refs, *row.get("files", [])] if s}
         key = _terms(row["key"])
         body = _terms(row["value"])
         evidence = _terms(" ".join(sources))

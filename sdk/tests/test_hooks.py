@@ -269,3 +269,40 @@ def test_capture_hook_no_mirror_no_active_memory_overwrite(host, monkeypatch):
         append("Decision [price.unit]: Use dollars for src/cart.py.")
         invoke()
         assert len(keys()) == 2 and all(k.startswith("demo/observations/") for k in keys())
+
+
+def test_memory_only_keeps_independent_session_citations(host):
+    from tracecraft.knowledge import candidates, consolidate
+    from tracecraft.store import store_from_config
+
+    config = json.loads(host.runner.invoke(hooks, host.args + ["--memory-only"]).output)
+    command = _handler(config["hooks"], "Stop")
+    harness = "codex" if "codex" in host.args else "claude-code"
+    text = "Decision [price.unit]: Use cents for src/cart.py."
+    row = (
+        {"type": "event_msg", "payload": {"type": "agent_message", "message": text}}
+        if harness == "codex"
+        else {"type": "assistant", "message": {"role": "assistant", "content": text}}
+    )
+    template = host.path.read_text() + json.dumps(row) + "\n"
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket=BUCKET)
+        store = store_from_config(host.cfg)
+        for sid in [SID, "session-def", SID]:
+            path = host.path.with_name(host.path.name.replace(SID, sid))
+            path.write_text(template.replace(SID, sid))
+            event = dict(host.event, session_id=sid, transcript_path=str(path))
+            assert host.runner.invoke(hooks, command, input=json.dumps(event)).exit_code == 0
+        paths = store.list_keys("observations/")
+        assert len(paths) == 2
+        refs = {store.get_json(p)["source"] for p in paths}
+        assert len(refs) == 2
+        for ref in refs:
+            assert ref.startswith(harness + ".") and ref.endswith(
+                ".jsonl:" + str(template.count("\n"))
+            )
+            assert "session-" not in ref and str(host.root) not in ref
+        (decision,), warnings = consolidate(store)
+        assert not warnings and decision["state"] == "candidate"
+        assert set(decision["sources"]) == refs and decision["source"] in refs
+        assert set(candidates(store, "price.unit")[0]["sources"]) == refs

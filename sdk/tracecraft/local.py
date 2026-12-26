@@ -18,6 +18,7 @@ from uuid import uuid4
 import click
 
 from tracecraft.s3 import PreconditionFailed
+from tracecraft.protocol import MEMORY_EDIT_BYTES
 
 _ANY = object()
 
@@ -138,7 +139,7 @@ class Local:
 
     def _check_expected(self, key, expected):
         try:
-            current = self.get_json(key, max_bytes=65536)
+            current = self.get_json(key, max_bytes=MEMORY_EDIT_BYTES)
             # A JSON boolean and the number 1 must not compare equal.
             if not isinstance(current, dict) or json.dumps(current, sort_keys=True) != json.dumps(
                 expected, sort_keys=True

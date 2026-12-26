@@ -348,6 +348,7 @@ button.reference { color: var(--accent); border-color: transparent; text-align: 
 #inspection { margin-top: 16px; }
 #inspection h3 { margin: 24px 0 8px; }
 #inspection .fact { padding: 12px 0; }
+.fact .line { flex-wrap: wrap; }
 .fact .row { flex-wrap: wrap; gap: 0 16px; }
 .fact button.link { text-align: left; }
 #reply {
@@ -717,22 +718,26 @@ function renderQueue() {
   }));
 }
 
+function memoryStatus(item) {
+  if (item.state === 'confirmed') return span('Confirmed', 'status confirmed');
+  const label = {decision:'Decision', failure:'Failed approach', constraint:'Constraint', finding:'Finding'};
+  return span('Candidate · ' + label[item.kind], item.kind === 'failure' ? 'status notice' : 'status');
+}
+
 function renderMemory() {
   const rows = el('div', 'memory scroll');
   for (const warning of home.warnings) rows.append(el('div', 'fact notice',
     el('code', '', warning.key), ' · ', warning.reason.replaceAll('_', ' ')));
   for (const item of home.decisions) {
     const row = el('article', 'fact',
-      el('div', 'line', el('code', '', item.key),
-        span(item.state === 'confirmed' ? 'Confirmed' : 'Candidate',
-             item.state === 'confirmed' ? 'status confirmed' : 'status')),
+      el('div', 'line', el('code', '', item.key), memoryStatus(item)),
       el('p', 'prose', item.value));
     const actions = el('div','row');
-    if (item.source) {
-      const id = /^thread:([\w-]+)#/.exec(item.source)?.[1];
+    for (const ref of item.sources || (item.source ? [item.source] : [])) {
+      const id = /^thread:([\w-]+)#/.exec(ref)?.[1];
       const source = home.threads.find(t => t.id === id);
       actions.append(source ? button(source.subject, () => run(() => read(id)), 'link', 'threads')
-                        : span(item.source, 'sub'));
+                        : span(ref, 'sub'));
     }
     if (item.state === 'confirmed') actions.append(button('Check impact', () => inspectImpact(item.key), 'link','review'));
     row.append(actions);
@@ -765,7 +770,8 @@ function renderDetails(t) {
   if (t.suggestions?.length && !t.resolution) {
     const suggestions = el('section', '', el('h3', '', 'Memory suggestions'));
     for (const [i,s] of t.suggestions.entries()) {
-      const row = el('div', 'suggestion', el('code', '', s.key), el('p', '', s.value));
+      const row = el('div', 'suggestion', el('code', '', s.key),
+                     el('div', '', memoryStatus(s)), el('p', '', s.value));
       if (t.owner === home.agent) row.append(button('Review suggestion', () => saveDecision(i), 'link save-control'));
       suggestions.append(row);
     }
