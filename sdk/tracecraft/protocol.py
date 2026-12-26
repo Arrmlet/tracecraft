@@ -14,6 +14,12 @@ from datetime import datetime, timezone
 import click
 
 
+# New decisions and snapshots must fit the smallest reader. Only the edit path
+# accepts larger existing objects so older versions can be repaired in place.
+MEMORY_BYTES = 64 * 1024
+MEMORY_EDIT_BYTES = 1024 * 1024
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 

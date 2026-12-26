@@ -206,3 +206,37 @@ def test_normal_writes_share_compare_lock(tmp_path, monkeypatch):
         replacing.result(timeout=5)
         writing.result(timeout=5)
     assert store.get_json(key) == later
+
+
+@pytest.mark.parametrize(
+    "value,source",
+    [("x" * 65536, ""), ("small", "é" * 11000), ("🥑" * 5500, "doc")],
+    ids=["ascii", "source", "escaped"],
+)
+def test_memory_rejects_oversized_json_before_any_write(tmp_path, value, source):
+    run("init", "--backend", "local", "--bucket", str(tmp_path))
+    run("memory", "set", "price", "cents")
+    store, _ = get_store()
+    before = store.list_keys("memory/")
+    res = CliRunner().invoke(cli, ["memory", "set", "price", value, "--source", source])
+    assert res.exit_code == 1 and "64 KiB" in res.output
+    assert store.list_keys("memory/") == before
+    assert run("memory", "get", "price").strip() == "cents"
+    run("memory", "set", "price", "dollars")
+
+
+def test_memory_budget_includes_history_key(tmp_path):
+    from tracecraft.records import remember
+
+    store = Local(tmp_path, "project")
+    with pytest.raises(click.ClickException, match="64 KiB"):
+        remember(store, "agent", "k" * 120, "x" * 65300)
+    assert store.list_keys("memory/") == []
+
+
+def test_versioned_repair_of_legacy_oversize_memory(tmp_path):
+    run("init", "--backend", "local", "--bucket", str(tmp_path))
+    store, _ = get_store()
+    store.put_json("memory/price.json", {"version": "v1", "value": "x" * 65536})
+    run("memory", "set", "price", "cents", "--if-version", "v1")
+    assert run("memory", "get", "price").strip() == "cents"
