@@ -10,6 +10,7 @@ import math
 import os
 import re
 import sqlite3
+import unicodedata
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -380,14 +381,28 @@ def _matches(db, terms, kind, limit):
     )
 
 
+def _query_words(query):
+    # Keep marks attached to the preceding letter. Splitting at a combining
+    # accent turns one word into two unrelated OR terms. Leave normalization
+    # to FTS5 so the query and the indexed text receive identical treatment.
+    start = None
+    for i, char in enumerate(query):
+        if char.isalnum():
+            if start is None:
+                start = i
+        elif start is not None and not unicodedata.category(char).startswith("M"):
+            yield query[start:i]
+            start = None
+    if start is not None:
+        yield query[start:]
+
+
 def search(cfg, query, *, limit=10, kind=None, vectors=None):
     """Search offline with BM25 and optional reciprocal rank fusion over semantic neighbors."""
     if not 1 <= limit <= 100 or kind not in (None, *KINDS):
         raise click.ClickException("Invalid search kind or limit.")
-    # Let the index's tokenizer normalize both sides. Python casefold expands
-    # words such as Straße to strasse, which FTS5 indexes as a different term.
-    terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query)))
-    if not terms or len(terms) > 32 or len(query) > 1024:
+    terms = list(dict.fromkeys(_query_words(query))) if len(query) <= 1024 else []
+    if not terms or len(terms) > 32:
         raise click.ClickException("Use 1–32 search words and at most 1024 characters.")
     with _open(cfg) as db:
         if db is None:
