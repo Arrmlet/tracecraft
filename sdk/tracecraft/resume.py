@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from heapq import nlargest
 from pathlib import Path
 
 import click
@@ -12,34 +14,47 @@ from tracecraft.context import read_fact, read_step, step_page
 from tracecraft.demo import AFTER
 from tracecraft.harness import REGISTRY
 from tracecraft.mirror import PART_RE, committed_parts, session_prefix, source_cursor
-from tracecraft.protocol import MEMORY_BYTES, normalize_step_id
+from tracecraft.protocol import MEMORY_BYTES, is_data_leaf, key_sender, normalize_step_id
 from tracecraft.records import checkout, revision_check
+from tracecraft.redact import redact
 from tracecraft.replay import printable
-from tracecraft.validation import require
+from tracecraft.validation import actor, require
 
 _MAX_ITEMS = 50
 _MAX_READS = 512
+_MAIL_LIMIT = 5
+_MAIL_SCAN = 10
+_MAIL_BYTES = 2048
 
 
 class _TooManyReads(click.ClickException):
     pass
 
 
+class _InvalidRecord(click.ClickException):
+    pass
+
+
 class _Reader:
     """Expose only metadata reads. Bound record size and reads per request."""
 
-    def __init__(self, store, *, discovery=False):
+    def __init__(self, store, *, discovery=False, reuse_events=False):
         self.store = store
         self.remaining = _MAX_READS
         self.discovery = discovery
         self.partial = False
+        # Task events are append-only. Reuse them within one overview, but
+        # always list history again and read mutable handoffs and decisions live.
+        self.events = {} if reuse_events else None
 
     def get_json(self, key, *, max_bytes=MEMORY_BYTES):
+        if self.events is not None and key in self.events:
+            return self.events[key]
         if not self.remaining:
             raise _TooManyReads("Too many records to verify safely. Inspect the project history.")
         self.remaining -= 1
         try:
-            return self.store.get_json(key, max_bytes=max_bytes)
+            doc = self.store.get_json(key, max_bytes=max_bytes)
         except (ValueError, RecursionError, click.ClickException) as exc:
             # HF wraps parse/size failures. Never mistake a transport error for missing data.
             if isinstance(exc, click.ClickException) and not isinstance(
@@ -50,7 +65,10 @@ class _Reader:
                 # A damaged handoff must not hide other work. read_step treats {} as invalid.
                 self.partial = True
                 return {}
-            raise click.ClickException("Invalid or oversized recovery record.") from exc
+            raise _InvalidRecord("Invalid or oversized recovery record.") from exc
+        if self.events is not None and key.startswith("tasks/"):
+            self.events[key] = doc
+        return doc
 
     def list_keys(self, prefix, **kwargs):
         return self.store.list_keys(prefix, **kwargs)
@@ -67,8 +85,10 @@ def _recipient(cfg):
 
 def list_work(store, cfg):
     """Discover directed work without fetching facts, transcripts, mail or Git state."""
-    reader = _Reader(store, discovery=True)
-    agent = _recipient(cfg)
+    return _discover(_Reader(store, discovery=True), _recipient(cfg))
+
+
+def _discover(reader, agent):
     page = step_page(reader, {}, recipient=agent, handoffs_only=True, limit=100)
     items = [
         dict(
@@ -211,6 +231,8 @@ def _task(reader, agent, name, current):
     )
     if submission:
         result["submission_id"] = submission["id"]
+        result["submission_note"] = submission["note"]
+        result["reviewer"] = row["reviewer"]
     if row.get("review"):
         result["review"] = row["review"]["note"]
     return result, submission.get("memory_refs", {}), action
@@ -296,6 +318,10 @@ def _brief(result, budget, *, withheld_action=None):
         lines.append(f"Manifest {label} · {session['harness']} {_quote(session['id'])}")
     if result.get("evidence") and result["state"] == "ready":
         lines.append("Reported evidence " + _quote(result["evidence"]))
+    return _fit_lines(lines, budget, result["state"])
+
+
+def _fit_lines(lines, budget, state):
     text = ""
     omitted = 0
     for i, line in enumerate(lines):
@@ -303,7 +329,7 @@ def _brief(result, budget, *, withheld_action=None):
         if len(candidate.encode()) <= budget:
             text = candidate
         elif not i:
-            label = result["state"].upper()
+            label = state.upper()
             text = label if len(label) <= budget else ""
             omitted = len(lines)
             break
@@ -314,12 +340,15 @@ def _brief(result, budget, *, withheld_action=None):
 
 def inspect_work(store, cfg, *, kind, id, budget=768, next_step=None, session=None):
     """Report one exact handoff or assignment for this identity without claiming it."""
+    return _inspect(_Reader(store), cfg, kind, id, budget, next_step, session)
+
+
+def _inspect(reader, cfg, kind, id, budget, next_step, session):
     require(type(budget) is int and 1 <= budget <= 65536, "Choose a budget of 1–65536 bytes.")
     require(kind in ("step", "task"), "Choose a step or task.")
     require(isinstance(id, str) and id.isprintable() and "\\" not in id, "Invalid work identifier.")
     name = normalize_step_id(id)
     agent = _recipient(cfg)
-    reader = _Reader(store)
     # The disposable example has no connection to the real checkout.
     current = AFTER if isinstance(cfg.get("_demo_dir"), Path) else checkout(Path.cwd())
     if kind == "step":
@@ -345,3 +374,160 @@ def inspect_work(store, cfg, *, kind, id, budget=768, next_step=None, session=No
         _brief(result, budget, withheld_action=None if result["state"] == "ready" else action)
     )
     return result
+
+
+def _recent_mail(reader, agent, selected_id):
+    """Read a bounded tail of the two incoming streams without touching either cursor."""
+
+    def candidates():
+        for recipient in (agent, "_broadcast"):
+            prefix = f"messages/{recipient}/"
+            for key in reader.list_keys(prefix):
+                leaf = key.removeprefix(prefix)
+                if not key.startswith(prefix) or not is_data_leaf(leaf):
+                    continue
+                sender = key_sender(key, prefix)
+                if recipient == "_broadcast" and sender == agent:
+                    continue
+                yield leaf, recipient, sender
+
+    # Append keys begin with the sender's timestamp. Ordering across hosts is approximate.
+    recent = nlargest(_MAIL_SCAN + 1, candidates())
+    partial = len(recent) > _MAIL_SCAN
+    messages = []
+    for leaf, recipient, sender in recent[:_MAIL_SCAN]:
+        if len(messages) == _MAIL_LIMIT or not reader.remaining:
+            partial = True
+            break
+        try:
+            doc = reader.get_json(f"messages/{recipient}/{leaf}")
+        except _InvalidRecord:
+            partial = True
+            continue
+        try:
+            require(isinstance(doc, dict) and doc.get("to") == recipient, "Invalid recipient.")
+            author = actor(doc.get("from"))
+            require(sender is None or sender == author, "Invalid sender.")
+            if recipient == "_broadcast" and author == agent:
+                continue
+            step = doc.get("step")
+            if step is not None:
+                require(
+                    isinstance(step, str) and step.isprintable() and len(step) <= 160,
+                    "Invalid step.",
+                )
+                step = normalize_step_id(step)
+            if selected_id is not None and selected_id != step:
+                continue
+            sent = doc.get("sent_at")
+            body = doc.get("message")
+            require(
+                isinstance(sent, str)
+                and sent.isprintable()
+                and len(sent) <= 64
+                and isinstance(body, str),
+                "Invalid message.",
+            )
+            sent = datetime.fromisoformat(sent).isoformat()
+            raw = body.encode("utf-8")
+        except (ValueError, click.ClickException):
+            partial = True
+            continue
+        # Never cut off a qualification or turn a partial command into a proposal.
+        if len(raw) > _MAIL_BYTES:
+            partial = True
+            continue
+        clean, changes = redact(raw)
+        messages.append(
+            {
+                "channel": "direct" if recipient == agent else "broadcast",
+                "from": author,
+                "sent_at": sent,
+                "step": step,
+                "message": clean.decode("utf-8"),
+                "redacted": bool(changes),
+            }
+        )
+    return messages, partial
+
+
+def overview(
+    store,
+    cfg: dict,
+    *,
+    kind: str | None = None,
+    id: str | None = None,
+    budget: int = 768,
+    next_step: str | None = None,
+    session: tuple[str, str] | None = None,
+) -> dict:
+    """Combine directed work, checked evidence and recent mail in one read-only request."""
+    require(type(budget) is int and 1 <= budget <= 65536, "Choose a budget of 1–65536 bytes.")
+    require((kind is None) == (id is None), "Select both the kind and ID of the work.")
+    require(
+        kind == "step" or (next_step is None and session is None),
+        "Additional checks require a step.",
+    )
+    agent = actor(_recipient(cfg))
+    require(not agent.startswith("_"), "Reserved mailbox name.")
+    explicit = kind is not None
+    reader = _Reader(store, discovery=not explicit, reuse_events=not explicit)
+    report = None
+    if explicit:
+        # A scoped request should work even in a very large or partially corrupt project.
+        report = _inspect(reader, cfg, kind, id, budget, next_step, session)
+        items = [{key: report[key] for key in ("kind", "id", "status", "owner", "next_agent")}]
+        selection = "explicit"
+        partial = False
+    else:
+        work = _discover(reader, agent)
+        reader.discovery = False
+        items, partial = work["items"], work["truncated"]
+        if partial:
+            selection = "partial"
+        elif len(items) != 1:
+            selection = "ambiguous" if items else "empty"
+        else:
+            item = items[0]
+            try:
+                report = _inspect(reader, cfg, item["kind"], item["id"], budget, None, None)
+                selection = "single"
+            except _TooManyReads:
+                selection, partial = "partial", True
+
+    mail, mail_partial = _recent_mail(reader, agent, report["id"] if explicit else None)
+    if report:
+        state, reasons = report["state"], report["reasons"]
+        lines = report["brief"].split("\n") if report["brief"] else [state.upper()]
+    else:
+        state = "empty" if selection == "empty" else "select"
+        reasons = [selection]
+        if partial:
+            lines = ["SELECT · Incomplete list. Specify --task ID or --step ID."]
+        elif items:
+            lines = ["SELECT · Multiple items. Specify --task ID or --step ID."]
+        else:
+            lines = ["EMPTY · No work directed to you."]
+        lines.extend(f"{row['kind']} {_quote(row['id'])} · {row['status']}" for row in items)
+    # Mail bodies are untrusted evidence in JSON only. A copied brief must not
+    # reintroduce a stale instruction that was withheld from the selected work.
+    lines.append(f"Recent mail · {len(mail)}" + (" shown (partial)" if mail_partial else ""))
+    lines.extend(
+        f"{msg['channel']} from {_quote(msg['from'])} · {_quote(msg['sent_at'])}" for msg in mail
+    )
+    brief = _fit_lines(lines, budget, state)
+    if report:
+        brief["omitted"] += report["omitted"]
+    return dict(
+        agent=agent,
+        selection=selection,
+        items=items,
+        report=report,
+        mail=mail,
+        mail_truncated=mail_partial,
+        work_truncated=partial,
+        truncated=partial or mail_partial,
+        state=state,
+        reasons=reasons,
+        **brief,
+    )
