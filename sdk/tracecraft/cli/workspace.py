@@ -110,8 +110,15 @@ def dispatch(store, cfg, data, live=None):
     raise ValueError("Unknown workspace action")
 
 
-def make_server(store, cfg, port=0, *, live=None):
-    from tracecraft.workspace_ui import HTML, CSS, JS
+def make_server(store, cfg, port=0, *, live=None, personal=None):
+    if personal is not None and live is not None:
+        raise ValueError("Personal library cannot run live agents.")
+    # A project workspace, including a disposable demo, can never enumerate this
+    # machine. Only the dedicated local application receives that capability.
+    if personal is None:
+        from tracecraft.workspace_ui import HTML, CSS, JS
+    else:
+        from tracecraft.personal_ui import HTML, CSS, JS
 
     token = secrets.token_urlsafe(32)
     lock = Lock()
@@ -174,9 +181,13 @@ def make_server(store, cfg, port=0, *, live=None):
                     raise ValueError
                 # These two operations use only the runner's own mutex. Never
                 # queue cancellation behind an archive refresh or storage read.
-                control = data.get("action") in ("live_stop", "live_status")
+                control = personal is None and data.get("action") in ("live_stop", "live_status")
                 with nullcontext() if control else lock:
-                    result = dispatch(store, cfg, data, live=live)
+                    result = (
+                        personal.api(data)
+                        if personal is not None
+                        else dispatch(store, cfg, data, live=live)
+                    )
             except click.ClickException as exc:
                 message = str(exc)
                 if message.startswith(("HF ", "S3 ", "Library operation failed", "Local ")):

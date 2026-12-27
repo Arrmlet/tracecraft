@@ -186,6 +186,36 @@ def test_other_local_adapters_and_claude_cwd_guard(cfg, tmp_path):
     }
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Personal source discovery requires POSIX")
+@pytest.mark.parametrize("provider", ["claude-code", "codex", "openclaw"])
+def test_library_sources_and_project_import_use_same_profile(cfg, monkeypatch, provider):
+    home = Path.home()
+    work = home / "work"
+    if provider == "claude-code":
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        relative = Path("projects") / _encode_cwd(Path.cwd()) / "same.jsonl"
+        default, chosen = home / ".claude", work
+    elif provider == "codex":
+        monkeypatch.setenv("CODEX_HOME", str(work))
+        relative = Path("sessions/2026/10/20/rollout-2026-10-20T12-00-00-same.jsonl")
+        default, chosen = home / ".codex", work
+    else:
+        monkeypatch.setenv("OPENCLAW_PROFILE", "work")
+        relative = Path("agents/main/sessions/same.jsonl")
+        default, chosen = home / ".openclaw", home / ".openclaw-work"
+    for root, body in ((default, "Personal"), (chosen, "Approved")):
+        file = root / relative
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps(dict(role="user", content=body)) + "\n")
+    (listed,) = json.loads(invoke("sources", "--harness", provider, "--json"))
+    args = ("import", "--harness", provider, "--session-id", listed["id"])
+    invoke(*args)
+    assert library.search(cfg, "Approved") and not library.search(cfg, "Personal")
+    (chosen / relative).unlink()
+    invoke(*args, success=False)
+    assert not library.search(cfg, "Personal")
+
+
 def test_failed_hermes_message_read_preserves_import(cfg, monkeypatch):
     hermes = Path.home() / ".hermes"
     hermes.mkdir()

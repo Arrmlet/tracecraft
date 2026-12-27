@@ -42,6 +42,7 @@ FILES = [
     "benchmarks/memory_holdout.json",
     "benchmarks/capture_smoke.py",
     "docs/workspace.md",
+    "docs/personal-library.md",
     "docs/extraction.md",
     "docs/tasks.md",
     "docs/memory-benchmark.md",
@@ -64,12 +65,13 @@ FILES = [
 ]
 MODULES = {
     "": (
-        "__init__ config context demo extract hf knowledge library live local mirror protocol "
+        "__init__ config context demo extract hf knowledge library live local local_sources mirror "
+        "personal personal_ui protocol t3code "
         "recall recording records redact replay s3 store tasks threads validation workspace_ui"
     ),
     "cli/": (
         "__init__ __main__ agents artifacts context hooks init_cmd knowledge mcp memory messages "
-        "session status steps task library thread thread_mcp workspace"
+        "session start status steps task library thread thread_mcp workspace"
     ),
     "harness/": "__init__ base claude_code codex hermes openclaw",
 }

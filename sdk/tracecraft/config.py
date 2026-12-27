@@ -31,6 +31,9 @@ def get_init_config_path(local: bool = True) -> Path:
 
 
 def load_config() -> dict:
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None and "tracecraft.personal" in ctx.meta:
+        return ctx.meta["tracecraft.personal"]
     path = get_config_path()
     if not path.exists():
         raise click.ClickException(

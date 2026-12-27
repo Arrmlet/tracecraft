@@ -369,3 +369,9 @@ const document={
         check=True,
         timeout=5,
     )
+
+
+def test_personal_library_rejects_live_runner_before_opening_server(room):
+    store, cfg, _ = room
+    with pytest.raises(ValueError, match="Personal library cannot run live agents"):
+        make_server(store, cfg, live=Mock(), personal=Mock())
