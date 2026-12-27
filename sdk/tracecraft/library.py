@@ -175,7 +175,7 @@ def _message(row, *, codex=False):
         return role, body
 
 
-def _transcript(lines, *, strict=False, codex=False):
+def _transcript(lines, *, strict=False, codex=False, allow_empty=False):
     previous = None
     found = False
     for line_no, line in enumerate(lines, 1):
@@ -208,8 +208,14 @@ def _transcript(lines, *, strict=False, codex=False):
         if not isinstance(timestamp, (str, int, float)):
             timestamp = None
         yield f"L{line_no}", author, timestamp, body, []
-    if strict and not found:
+    if strict and not found and not allow_empty:
         raise click.ClickException("No user or assistant text in this session.")
+
+
+def count_local_messages(name, data):
+    """Count the same visible turns as import, distinguishing zero from malformed input."""
+    rows = _transcript(io.BytesIO(data), strict=True, codex=name == "codex", allow_empty=True)
+    return sum(1 for _ in rows)
 
 
 def _discussion(thread):

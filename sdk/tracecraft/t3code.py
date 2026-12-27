@@ -17,7 +17,7 @@ from pathlib import Path
 
 import click
 
-from tracecraft.local_sources import _database
+from tracecraft.local_sources import DatabaseIssue, _database
 from tracecraft.records import fingerprint
 from tracecraft.validation import require
 
@@ -40,15 +40,19 @@ class Record:
     size: None = None
 
 
+def _require_layout(valid):
+    if not valid:
+        raise DatabaseIssue("layout", _UNSUPPORTED)
+
+
 def _table(db, name, columns):
     # A view could include arbitrary content in metadata fields. Require ordinary tables.
     definition = db.execute("SELECT sql FROM sqlite_schema WHERE name=?", (name,)).fetchone()
     if definition is None:
         return False
-    require(
+    _require_layout(
         (definition[0] or "").upper().startswith("CREATE TABLE ")
-        and columns <= {r[1] for r in db.execute(f'PRAGMA table_info("{name}")')},
-        _UNSUPPORTED,
+        and columns <= {r[1] for r in db.execute(f'PRAGMA table_info("{name}")')}
     )
     return True
 
@@ -59,10 +63,9 @@ def _threads(db, v2):
     messages = "orchestration_v2_projection_messages" if v2 else "projection_thread_messages"
     fields = {"thread_id", "project_id", "created_at", "updated_at", "deleted_at"}
     body_fields = {"payload_json", "streaming"} if v2 else {"text", "is_streaming"}
-    require(
+    _require_layout(
         _table(db, table, fields)
-        and _table(db, messages, {"thread_id", "message_id", "created_at", "role"} | body_fields),
-        _UNSUPPORTED,
+        and _table(db, messages, {"thread_id", "message_id", "created_at", "role"} | body_fields)
     )
     sql = f"""
         SELECT t.thread_id, t.project_id, t.created_at, t.updated_at
@@ -107,9 +110,7 @@ def _open():
 
 def _record(row, path, stamp, database):
     thread, project, created, updated = row
-    require(
-        all(isinstance(v, str) and v for v in (thread, project, created, updated)), _UNSUPPORTED
-    )
+    _require_layout(all(isinstance(v, str) and v for v in (thread, project, created, updated)))
     try:
         value = datetime.fromisoformat(updated)
         timestamp = value.timestamp() if value.tzinfo else None
@@ -136,10 +137,10 @@ def discover() -> list[Record]:
                 return []
             db, path, stamp, identity, sql = source
             records = [_record(row, path, stamp, identity) for row in db.execute(sql)]
-            require(len(records) == len({r.sid for r in records}), _UNSUPPORTED)
+            _require_layout(len(records) == len({r.sid for r in records}))
             return records
     except FileNotFoundError as exc:
-        raise click.ClickException(_CHANGED) from exc
+        raise DatabaseIssue("changed", _CHANGED) from exc
 
 
 def _v2_text(raw, thread, message, role):

@@ -355,3 +355,109 @@ def test_cli_forget_and_identical_reimport_during_refresh(monkeypatch):
     assert result["following"] == 0 and result["stopped"] == ["codex/chosen"]
     assert not app.api(dict(action="search", query="Private"))["items"]
     assert app.api(dict(action="search", query="First"))["items"]
+
+
+def test_count_requires_current_unconsumed_choices_before_reading(monkeypatch):
+    names = [f"chat-{i}" for i in range(26)]
+    for name in names:
+        rollout(name, "Private message")
+    app = personal.Personal()
+    old = select(app, names[0])
+    request = select(app, *names)
+    first, second, *_ = request["choices"]
+    count = dict(action="count", choices=[first], ticket=request["ticket"])
+    with monkeypatch.context() as patch:
+        patch.setattr(personal, "_read", lambda *_: pytest.fail("Unexpected read"))
+        for ticket in (old["ticket"], "forged", None):
+            with pytest.raises(click.ClickException):
+                app.api(dict(count, ticket=ticket))
+        for ids in ([], [False], [first, first], [first, -1], ["../chat"], request["choices"]):
+            with pytest.raises(click.ClickException):
+                app.api(dict(count, choices=ids))
+    assert app.api(dict(request, choices=[first]))["updated"] == 1
+    monkeypatch.setattr(personal, "_read", lambda *_: pytest.fail("Read before validation"))
+    with pytest.raises(click.ClickException):
+        app.api(dict(count, choices=[second, first]))
+
+
+def test_count_reads_only_selected_visible_messages_without_importing(monkeypatch):
+    path = rollout("chosen", "Placeholder")
+    rows = [
+        dict(type="response_item", payload=dict(role="user", content="<skill>Context</skill>")),
+        dict(type="event_msg", payload=dict(type="user_message", message="Private question")),
+        dict(type="response_item", payload=dict(role="user", content="Private question")),
+        dict(role="tool", content="Tool result"),
+        dict(role="assistant", channel="analysis", content="Internal"),
+        dict(role="assistant", content=[dict(type="text", text="Private answer")]),
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    rollout("other", "Not selected")
+    app = personal.Personal()
+    opened = []
+    original = personal._read
+
+    def tracked(name, row):
+        opened.append(row.sid)
+        return original(name, row)
+
+    monkeypatch.setattr(personal, "_read", tracked)
+    request = select(app, "chosen", follow=True)
+    choice = request["choices"][0]
+    assert not opened
+    report = app.api(dict(request, action="count"))
+    assert report == {"items": [{"choice": choice, "messages": 2}]}
+    assert opened == ["chosen"]
+    assert not library.index_path(app.cfg).exists()
+    assert not app.api({"action": "home"})["items"]
+    assert not app.api({"action": "sync"})["following"]
+    # Counting keeps the same ticket usable and import checks the source again.
+    assert app.api(request)["updated"] == 1
+    assert opened == ["chosen", "chosen"]
+    (item,) = app.api({"action": "home"})["items"]
+    assert item["entries"] == report["items"][0]["messages"] and item["following"]
+
+
+def test_count_distinguishes_empty_from_changed_and_malformed_snapshots():
+    rollout("empty", "Placeholder").write_text('{"role":"tool","content":"Hidden"}\n')
+    rollout("stale", "Original")
+    with rollout("broken", "Partial").open("a") as stream:
+        stream.write('{"role":')
+    rollout("ok", "Visible")
+    app = personal.Personal()
+    request = select(app, "broken", "empty", "ok", "stale")
+    rollout("stale", "Changed")
+    report = app.api(dict(request, action="count"))
+    assert report["items"] == [
+        dict(choice=choice, messages=total)
+        for choice, total in zip(request["choices"], (None, 0, 1, None))
+    ]
+    result = app.api(request)
+    assert result["updated"] == 1
+    assert set(result["skipped"]) == {"codex/broken", "codex/empty", "codex/stale"}
+
+
+def test_discovery_reuses_only_current_counts_and_count_never_refreshes(monkeypatch):
+    rollout("chat", "Original")
+    app = personal.Personal()
+
+    def scan():
+        groups = app.api({"action": "discover"})["groups"]
+        (row,) = next(group["sessions"] for group in groups if group["name"] == "codex")
+        return row
+
+    assert scan()["messages"] is None
+    app.api(select(app, "chat"))
+    before = library.local_inventory(app.cfg)
+    with monkeypatch.context() as patch:
+        patch.setattr(personal, "_read", lambda *_: pytest.fail("Discovery read a message"))
+        row = scan()
+        assert row["messages"] == 1 and not row["changed"]
+        rollout("chat", "New message")
+        row = scan()
+        assert row["changed"] and row["messages"] is None
+    request = select(app, "chat", follow=True)
+    assert app.api(dict(request, action="count"))["items"][0]["messages"] == 2
+    assert not app.api({"action": "sync"})["following"]
+    assert library.local_inventory(app.cfg) == before
+    assert not app.api(dict(action="search", query="New"))["items"]
+    assert scan()["messages"] is None
