@@ -1,5 +1,9 @@
 # Tracecraft conversations and memory
 
+To search your own chat history on this computer, run `tracecraft start`.
+The [personal library](personal-library.md) opens a local import picker and
+keeps its index separate from the project workspace described below.
+
 Run `tracecraft workspace --demo --open` on macOS or Linux to try a disposable
 project. The demo uses synthetic messages, a historical session and two
 decisions. Open the September citation, review the proposed search decision

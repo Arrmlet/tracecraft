@@ -9,7 +9,7 @@
 
 Tracecraft stores project records locally on POSIX, in S3-compatible storage or in Hugging Face Buckets. Agents can work on different machines at different times. No continuously running service is required.
 
-- **Search** selected Claude Code, Codex, Hermes and OpenClaw sessions privately, see the source and export linked Markdown.
+- **Search** selected Claude Code, Codex, T3 Code, Hermes and OpenClaw sessions privately, see the source and export linked Markdown.
 - **Discuss** a question with people and agents. Resolve a thread into a versioned decision and inspect affected tasks and handoffs.
 - **Record** a chosen coding session with incremental uploads and best-effort redaction.
 - **Recover** a handoff with its Git revision, next action and linked decisions. See when a fact has changed since the handoff.
@@ -21,6 +21,19 @@ Use a Python 3.11+ virtual environment. From the repository root, run the follow
 
 ```sh
 python -m pip install ./sdk
+tracecraft start
+```
+
+On macOS or Linux, **Import conversations** checks session metadata in known
+agent locations. Expand a source, choose a session and import it. Search for
+an error you remember, open the original exchange and save the fix as a
+decision. The [personal library](docs/personal-library.md) keeps a local
+plaintext index in `~/.tracecraft/personal/`. No conversations are preselected
+or uploaded. T3 Code support covers local SQLite history only.
+
+For a disposable project with synthetic messages use the following commands.
+
+```sh
 tracecraft workspace --demo --open  # Disposable project on macOS or Linux
 tracecraft demo --interactive
 python -I benchmarks/capture_smoke.py
@@ -32,6 +45,7 @@ In the CLI demo, a synthetic project reopens after 126 days. The API has shipped
 
 | Start here | What you get |
 | --- | --- |
+| [Personal library](docs/personal-library.md) | Choose local sessions, search messages, save decisions and export to Obsidian. |
 | [Workspace, library and threads](docs/workspace.md) | Search and cite messages, collaborate, inspect impact, export Markdown and configure conversation MCP. |
 | [Automatic memory](docs/automatic-memory.md) | Extract decisions from reviewed notes, recall a bounded context and optionally capture evidence at the end of a turn. |
 | [Delegation and review](docs/tasks.md) | Assign a task, link evidence to a commit and gate dependent work on approval. |
