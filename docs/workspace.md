@@ -1,10 +1,28 @@
 # Tracecraft conversations and memory
 
+To search your own chat history on this computer, run `tracecraft start`.
+The [personal library](personal-library.md) opens a local import picker and
+keeps its index separate from the project workspace described below.
+
 Run `tracecraft workspace --demo --open` on macOS or Linux to try a disposable
 project. The demo uses synthetic messages, a historical session and two
 decisions. Open the September citation, review the proposed search decision
 and try **Memory → api.units → Check impact**. Closing the server removes the
 demo data. This mode never reads your profiles or agent history.
+
+## Resume a handoff or assignment
+
+Choose **Resume** in the sidebar. Pick a step or task directed to the current
+agent. The demo has three examples. Step `api` needs verification because its
+currency decision changed. Step `search` has a current proposal. Task `client`
+is waiting for approval of `contract`. Expand the revision or decision to
+inspect the evidence.
+
+**Copy brief** copies only the displayed brief. Review its contents before
+sharing them. Nothing is sent to another agent and the selection stays
+unclaimed. The workspace checks the checkout where the server started.
+Use the [CLI](project-memory.md#check-before-resuming) for an explicit
+successor or recording check and for a different byte budget.
 
 ## Talk to Claude Code and Codex
 
@@ -75,8 +93,11 @@ or hide objects from another person with storage access.
 
 ## Find previous work
 
-Start with `tracecraft session local --harness codex`. Select a session you are
-authorized to read. Import copies user and assistant text into your private
+Start with `tracecraft library sources --harness codex` on macOS or Linux.
+Discovery and library import use the same [agent profile settings](personal-library.md#what-discovery-reads).
+Claude Code imports in a project still check the working directory.
+Select a session you are authorized to read.
+Import copies user and assistant text into your private
 local search index. It does not upload or back up the original transcript.
 Use [session mirroring](session-mirror.md) separately for archival replay.
 

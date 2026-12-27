@@ -55,11 +55,14 @@ class Scope:
         row = read_step(self.store, sid, current)
         doc = row["handoff"]
         if not doc or doc.get("next_agent") != self.agent:
+            self.issued.pop(sid, None)
             return None
         links = {k: v for k, v in doc.get("memory_refs", {}).items() if k in self.keys}
         # References are scoped to this handoff, including its revision and recipient.
         version = fingerprint(doc)
         refs = {fingerprint({"step": sid, "version": version, "key": k}): k for k in [None, *links]}
+        if sid in self.issued and self.issued[sid] != refs:
+            self.issued.pop(sid)
         return row, refs
 
     def _index(self, step, current):
@@ -71,7 +74,6 @@ class Scope:
         for sid in self.steps if step is None else (step,):
             entry = self._fetch(sid, current)
             if not entry:
-                self.issued.pop(sid, None)
                 continue
             row, refs = entry
             self.issued[sid] = refs
@@ -95,7 +97,6 @@ class Scope:
             return DENIED
         entry = self._fetch(sid, current)
         if not entry or ref not in entry[1]:
-            self.issued.pop(sid, None)
             return DENIED
         row, refs = entry
         key = refs[ref]
@@ -110,7 +111,12 @@ class Scope:
                     for k in ("from_agent", "note", "next_action", "created_at", "revision")
                 },
             }
-        return {"step": sid, "fact": read_fact(self.store, key, doc["memory_refs"][key], current)}
+        fact = read_fact(self.store, key, doc["memory_refs"][key], current)
+        # The handoff can change while the separate live fact is being read.
+        last = self._fetch(sid, current)
+        if not last or last[1] != refs:
+            return DENIED
+        return {"step": sid, "fact": fact}
 
     def _recall(self, params, current):
         from tracecraft.recall import recall

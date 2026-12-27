@@ -47,6 +47,40 @@ def test_only_exact_authorized_records(tmp_path):
     assert scope.query("read", row["handoff_ref"]) == DENIED
 
 
+@pytest.mark.parametrize("operation", ["read", "recall"])
+@pytest.mark.parametrize("reassign", [True, False])
+def test_handoff_change_during_fact_read_expires_issued_refs(tmp_path, operation, reassign):
+    store = seed_fixture(tmp_path)
+    scope = Scope(store, "reviewer", ["api"], ["api.units"])
+    row = scope.query("context", "api")["steps"][0]
+    ref = row["facts"][0]["ref"]
+    original = store.get_json
+    handoff, status = "steps/api/handoff.json", "steps/api/status.json"
+    before = {path: original(path) for path in (handoff, status)}
+
+    def concurrent_read(key):
+        if key == "memory/api/units.json":
+            if reassign:
+                for path, doc in before.items():
+                    store.put_json(path, dict(doc, next_agent="another"))
+            else:
+                store.put_json(handoff, dict(before[handoff], note="Updated instructions"))
+            store.put_json(key, dict(original(key), value="new handoff only"))
+        return original(key)
+
+    store.get_json = concurrent_read
+    arg = ref if operation == "read" else ("api", "api units", [], 512)
+    assert scope.query(operation, arg) == DENIED
+    # Even if the old handoff returns, issue fresh references through context first.
+    store.get_json = original
+    for path, doc in before.items():
+        store.put_json(path, doc)
+    assert scope.query("read", ref) == DENIED
+    assert scope.query("read", row["handoff_ref"]) == DENIED
+    assert scope.query("context", "api")["steps"]
+    assert scope.query("read", ref)["fact"]["value"] == "new handoff only"
+
+
 def test_mcp_does_not_return_provider_errors_or_oversize_records(tmp_path):
     store = seed_fixture(tmp_path)
     scope = Scope(store, "reviewer", ["api"], [])

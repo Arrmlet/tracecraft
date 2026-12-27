@@ -14,6 +14,7 @@ python3 -m venv .venv
 python -m pip install ./tracecraft_ai-@VERSION@-py3-none-any.whl
 tracecraft --version
 python -I scripts/verify_install.py
+tracecraft resume --demo
 tracecraft demo
 ```
 
@@ -24,9 +25,21 @@ Run `tracecraft demo --interactive` to walk through each step.
 S3 and MCP support are included. Only Hugging Face storage needs the optional
 `python -m pip install './tracecraft_ai-@VERSION@-py3-none-any.whl[huggingface]'`.
 
+## Search your own conversations
+
+On macOS or Linux, run `tracecraft start` to check known history locations
+for Claude Code, Codex, T3 Code, Hermes and OpenClaw. Expand a source and
+pick a conversation. Import indexes the selected messages locally. Search
+for a term you remember, then open a match to see its context. The
+[personal library guide](docs/personal-library.md) covers private plaintext
+storage, optional refresh, saved decisions and Markdown export.
+
 ## Explore the shared workspace
 
-Run `tracecraft workspace --demo --open` on macOS or Linux. Follow a citation,
+Run `tracecraft workspace --demo --open` on macOS or Linux. Open **Resume**.
+Compare the outdated checkout handoff with step `search` and task `client`.
+See [the recovery checks](docs/project-memory.md#check-before-resuming).
+Follow a citation,
 reply to the discussion and confirm a suggested decision. The demo project
 is temporary. [The walkthrough](docs/workspace.md) covers private local setup,
 searching previous sessions, Markdown export, agent conversations and the
