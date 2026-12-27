@@ -11,7 +11,7 @@ step or a read-only MCP workflow. Avoid tracking one assignment in both systems.
 
 ## Start a local team
 
-With Git and the installed SDK on macOS or Linux, run
+From a source checkout with Git and the installed SDK on macOS or Linux, run
 `python -I benchmarks/watch_smoke.py` for a complete disposable review.
 It starts two local processes in separate worktrees, verifies both submission
 IDs and checks that restarting a watcher suppresses duplicate alerts. The
@@ -27,7 +27,7 @@ an existing S3 or private Hugging Face project, keep its profiles and
 ## Wait for a review
 
 With the reviewer profile selected, leave this command running while the
-developer works. From the repository root install `python -m pip install './sdk[watch]'`
+developer works. Install `python -m pip install 'tracecraft-ai[watch]>=0.5.0'`
 to add local filesystem notifications. The regular install works with timed checks.
 
 ```sh

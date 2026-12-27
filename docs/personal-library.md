@@ -7,15 +7,15 @@ Tracecraft project profile is needed.
 
 ## Open the library
 
-Use Python 3.11 or newer on macOS or Linux. From the repository root, run
+Use Python 3.11 or newer on macOS or Linux. Run
 these commands in a virtual environment. Installation may download dependencies.
 
 ```sh
-python -m pip install ./sdk
+python -m pip install 'tracecraft-ai>=0.5.0'
 tracecraft start
 ```
 
-With an installed preview wheel, skip the install step. In an interactive
+With an installed release wheel, skip the install step. In an interactive
 terminal, `tracecraft` alone also opens the personal library. Use
 `tracecraft start --no-open` to print the link without launching a browser.
 Keep the command running. The server listens on `127.0.0.1`. **Keep the link

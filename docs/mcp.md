@@ -4,10 +4,10 @@ The built-in stdio server runs locally and has two read-only tools by default. T
 
 ## Try the synthetic handoff
 
-In a clean Python 3.11+ environment, run the following from this checkout.
+Run these commands in a Python 3.11+ virtual environment.
 
 ```sh
-python -m pip install ./sdk
+python -m pip install 'tracecraft-ai>=0.5.0'
 tracecraft demo
 tracecraft mcp --demo --print-config codex
 tracecraft mcp --demo --print-config claude-code
@@ -41,7 +41,7 @@ Ask the agent to inspect step `api`, read the handoff and the referenced unit de
 
 ## Connect a real project
 
-1. Choose a trusted POSIX host and a dedicated read-only storage identity. Store a Tracecraft profile in an absolute, user-owned, private file outside the checkout with mode `0600`. Use the real path without symlinks. The profile must hold an explicit `bucket`, `project`, `agent_id` and `backend`. For S3 use `endpoint`, `access_key` and `secret_key`. HF needs a read-scoped `hf_token` and `python -m pip install './sdk[huggingface]'`.
+1. Choose a trusted POSIX host and a dedicated read-only storage identity. Store a Tracecraft profile in an absolute, user-owned, private file outside the checkout with mode `0600`. Use the real path without symlinks. The profile must hold an explicit `bucket`, `project`, `agent_id` and `backend`. For S3 use `endpoint`, `access_key` and `secret_key`. HF needs a read-scoped `hf_token` and `python -m pip install 'tracecraft-ai[huggingface]>=0.5.0'`.
    Blank credentials fail validation even when the host has a saved login. Keep the reader identity separate from any recording or CLI writer.
 2. Match the profile's agent ID to the recipient named in `complete --to`. Use trusted storage permissions to restrict access to the project, the approved step's claim, status and handoff objects, and the specific live keys. Scope any list permissions needed to distinguish missing objects. The server issues no LIST calls to S3. Deny writes and access to sessions, history, mail and unrelated steps. Use a separate sanitized bucket if the backend cannot enforce sufficient isolation.
 3. Replace the demo arguments with an explicit scope. This example exposes only `api` and the directly linked `api.units` key.
