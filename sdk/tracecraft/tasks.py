@@ -193,15 +193,17 @@ def show(store, task):
     return row
 
 
-def iter_tasks(store):
+def iter_tasks(store, *, keys=None):
     """Replay each task from one shared listing, rejecting divergent histories."""
     groups = {}
-    for key in store.list_keys("tasks/"):
+    if keys is None:
+        keys = store.list_keys("tasks/")
+    for key in keys:
         parts = key.split("/")
         if len(parts) == 3 and _TASK.fullmatch(parts[1]):
             groups.setdefault(parts[1], []).append(key)
-    for name, keys in sorted(groups.items()):
-        yield _load(store, name, keys=keys)
+    for name, history in sorted(groups.items()):
+        yield _load(store, name, keys=history)
 
 
 def list_tasks(store, agent=None):

@@ -39,6 +39,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+watch = ["watchfiles>=1,<2"]
 tokenizer = ["tiktoken>=0.9,<1"]
 dev = [
     "pytest>=7.0.0",

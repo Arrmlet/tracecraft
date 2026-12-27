@@ -13,6 +13,8 @@ from tracecraft.demo import demo
 from tracecraft.cli.agents import agents
 from tracecraft.cli.messages import send, inbox
 from tracecraft.cli.task import task
+from tracecraft.cli.team import team as team_command
+from tracecraft.cli.watch import usage, watch as watch_command
 from tracecraft.cli.thread import thread as thread_command
 from tracecraft.cli.workspace import workspace as workspace_command
 from tracecraft.cli.library import library as library_command
@@ -67,6 +69,8 @@ def cli(ctx):
         click.echo("    step-status    Check step progress")
         click.echo("    wait-for       Block until steps complete")
         click.echo("    task           Delegate, submit and independently review work")
+        click.echo("    team           Set up a developer and reviewer or inspect review usage")
+        click.echo("    watch          Wait for directed task events and optionally request advice")
         click.echo("    artifact       Share files (upload/download/list)")
         click.echo()
         click.echo("  \033[2mRun 'tracecraft <command> --help' for details.\033[0m")
@@ -82,6 +86,9 @@ cli.add_command(handoff)
 cli.add_command(hooks)
 cli.add_command(memory)
 cli.add_command(task)
+team_command.add_command(usage)
+cli.add_command(team_command)
+cli.add_command(watch_command)
 cli.add_command(thread_command)
 cli.add_command(workspace_command)
 cli.add_command(library_command)
