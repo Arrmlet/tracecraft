@@ -35,7 +35,10 @@ HTML = r"""<!doctype html>
       <strong id="project">Loading project…</strong>
       <span id="backend" class="sub"></span>
     </div>
-    <button id="askBoth" data-icon="discuss" hidden>Ask Claude Code + Codex</button>
+    <div class="project-actions">
+      <button id="askBoth" data-icon="discuss" hidden>Ask Claude Code + Codex</button>
+      <button id="resume" data-icon="resume" aria-haspopup="dialog" disabled>Resume</button>
+    </div>
     <nav aria-label="Workspace">
       <button class="plain" id="threads" data-icon="threads" aria-pressed="true">Threads</button>
       <button class="plain" id="memory" data-icon="memory" aria-pressed="false" disabled>Memory</button>
@@ -58,6 +61,21 @@ HTML = r"""<!doctype html>
     </div>
   </main>
 </div>
+<dialog id="resumeDialog" aria-labelledby="resumeTitle" aria-describedby="resumeHint">
+  <div class="line">
+    <h2 id="resumeTitle" tabindex="-1" autofocus>Resume work</h2>
+    <button class="cancel plain" data-icon="close" aria-label="Close resume"></button>
+  </div>
+  <p class="sub" id="resumeHint">Review a brief without claiming work or starting agents.</p>
+  <label id="resumePicker" hidden>Step or task
+    <select id="resumeItem"></select>
+  </label>
+  <p id="resumeLimit" class="sub" hidden>Only part of the project is shown.</p>
+  <p role="status" id="resumeStatus"></p>
+  <p role="alert"></p>
+  <button id="resumeRetry" hidden>Try again</button>
+  <div id="resumeReport"></div>
+</dialog>
 <dialog id="liveDialog" aria-labelledby="liveTitle">
   <form autocomplete="off">
     <h2 id="liveTitle">Ask Claude Code and Codex</h2>
@@ -237,7 +255,8 @@ kbd { margin-left: auto; border: 1px solid var(--edge); padding: 0 5px; border-r
 body[aria-busy] { cursor: progress; }
 body[aria-busy] #refresh { background: var(--active); }
 #feedback { background: var(--paper); padding: 8px 20px; }
-#askBoth { margin-bottom: 18px; min-height: 36px; }
+.project-actions { display: grid; gap: 8px; margin-bottom: 16px; }
+.project-actions button { min-height: 36px; }
 #backgroundRun {
   display: flex; justify-content: center; align-items: center; gap: 12px;
   padding: 4px 16px; border-block: 1px solid var(--edge); background: var(--paper);
@@ -387,6 +406,28 @@ label .sub { display: inline-block; font-weight: 400; }
 #archive button { flex: none; }
 #results { overflow-y: auto; max-height: 52dvh; }
 #results .row { flex-wrap: wrap; }
+#resumeDialog { width: min(680px, calc(100vw - 24px)); }
+#resumeTitle:focus { outline: none; }
+#resumePicker, #resumeStatus, #resumeRetry, #resumeDialog [role=alert] { margin-top: 16px; }
+#resumeStatus.status { font-size: 15px; font-weight: 600; }
+#resumeReport section { margin-top: 16px; border-top: 1px solid var(--edge); padding-top: 16px; }
+#resumeReport p, #resumeReport article { margin-top: 6px; }
+#resumeReport dl {
+  display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 6px 12px;
+  margin: 12px 0 0; align-items: baseline;
+}
+#resumeReport dd { margin: 0; }
+#resumeReport dd:last-child { grid-column: 2 / -1; }
+#resumeReport .line { flex-wrap: wrap; }
+#resumeReport article + article { margin-top: 12px; }
+#resumeReport summary { cursor: pointer; width: fit-content; padding-block: 4px; }
+#resumeReport dd summary { margin-block: -4px; }
+#resumeBrief {
+  margin: 8px 0 0; padding: 12px; border-radius: 8px; background: var(--raised);
+  font: 13px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; user-select: all;
+}
+#resumeBrief:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#copyBrief { flex: none; }
 @media (max-width: 1080px) {
   :root { --side: 234px; --pad: 20px; }
   #detail { display: flex; flex-direction: column; }
@@ -409,7 +450,10 @@ label .sub { display: inline-block; font-weight: 400; }
   aside { padding: 0 var(--pad); }
   #filter { background: transparent; }
   #back { display: flex; flex: none; padding-left: var(--pad); align-self: flex-start; }
-  #askBoth { min-height: 44px; }
+  .project-actions { display: flex; flex-wrap: wrap; }
+  .project-actions button { flex: auto; min-height: 44px; }
+  #resumeReport dl { grid-template-columns: auto 1fr; }
+  #resumeReport summary { padding-block: 13px; }
   #askBoth:enabled { background: var(--ink); color: var(--paper); border-color: var(--ink); }
   .live { padding-block: 8px; }
   .live strong { font-size: 13px; }
@@ -498,6 +542,7 @@ function el(tag, cls, ...children) {
 }
 const span = (text, cls = '') => el('span', cls, text);
 const paths = {
+  resume: 'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l3 2',
   search: 'M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
   threads: 'M7 17l-4 4V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2zM8 9h8M8 12h5',
   memory: 'M4 4a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0 0 4h13M4 4v16M9 8h6M9 12h3M17 18v4',
@@ -880,7 +925,7 @@ async function refresh() {
   if (home.live) $('backend').append(' · Live agents');
   $('askBoth').hidden = !home.live || home.demo;
   $('identity').replaceChildren(avatar(home.agent), span(home.agent, 'ellipsis'));
-  $('memory').disabled = $('new').disabled = $('search').disabled = false;
+  $('resume').disabled = $('memory').disabled = $('new').disabled = $('search').disabled = false;
   if (memory) return render();
   const list = home.threads.filter(matches);
   const selected = list.find(t => t.id === (thread?.id || home.active_thread)) || list[0];
@@ -1115,6 +1160,165 @@ function saveDecision(selected = -1) {
   };
   dialog.showModal();
 }
+
+function resumeBrief(data) {
+  const title = el('h3', '', 'Handoff brief');
+  title.id = 'briefTitle';
+  const section = el('section');
+  if (!data.brief) {
+    section.append(title, el('p', 'sub', 'No brief available.'));
+    return section;
+  }
+  const text = el('pre', 'prose', data.brief);
+  text.id = 'resumeBrief';
+  text.tabIndex = 0;
+  text.setAttribute('role', 'region');
+  text.setAttribute('aria-labelledby', title.id);
+  const feedback = el('p', 'sub');
+  feedback.setAttribute('role', 'status');
+  const copy = button('Copy brief', async () => {
+    copy.disabled = true;
+    feedback.textContent = 'Copying…';
+    try {
+      await navigator.clipboard.writeText(data.brief);
+      feedback.textContent = 'Brief copied.';
+    } catch {
+      feedback.textContent = 'Clipboard unavailable. Select and copy the brief manually.';
+      if (text.isConnected && $('resumeDialog').open) {
+        text.focus();
+        document.getSelection()?.selectAllChildren(text);
+      }
+    } finally {
+      copy.disabled = false;
+    }
+  }, 'primary');
+  copy.id = 'copyBrief';
+  const heading = el('div', 'row', title);
+  if (data.used != null && data.budget != null)
+    heading.append(span(data.used + ' of ' + data.budget + ' bytes', 'sub'));
+  section.append(el('div', 'line', heading, copy));
+  if (data.omitted > 0) section.append(el('p', 'notice',
+    data.omitted + (data.omitted === 1 ? ' line omitted' : ' lines omitted') + ' to fit the byte limit.'));
+  section.append(text, feedback);
+  return section;
+}
+
+function renderResume(data) {
+  const state = $('resumeStatus');
+  const labels = {
+    ready: 'Ready to resume', verify: 'Verify before resuming', blocked: 'Blocked',
+    owned: 'Already claimed', done: 'Done'
+  };
+  state.textContent = Object.hasOwn(labels, data.state) ? labels[data.state] : 'Unknown state';
+  state.className = 'status ' + (['ready', 'done'].includes(data.state) ? 'confirmed' : 'notice');
+  const report = $('resumeReport');
+  const words = value => (value || 'unknown').replaceAll('_', ' ');
+  const reasons = data.reasons || [];
+  if (data.guidance) report.append(el('p', '', data.guidance));
+  else if (reasons.length) {
+    const first = words(reasons[0]);
+    report.append(el('p', '', first[0].toUpperCase() + first.slice(1) + '.'));
+  }
+  if (reasons.length > 1) report.append(el('details', 'sub',
+    el('summary', '', 'Diagnostic codes (' + reasons.length + ')'),
+    ...reasons.map(reason => el('p', '', el('code', '', reason)))));
+  if (data.blocked_by?.length)
+    report.append(el('p', '', 'Waiting for ', el('code', '', data.blocked_by.join(', '))));
+  const revision = el('dd');
+  const check = data.revision_check ? ' · ' + words(data.revision_check) : '';
+  if (/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(data.revision)) {
+    revision.append(el('details', '',
+      el('summary', '', el('code', '', data.revision.slice(0, 8)), check),
+      el('code', '', data.revision)));
+  } else revision.append(el('code', '', data.revision || '—'), check);
+  report.append(el('dl', '',
+    el('dt', 'sub', 'Owner'), el('dd', '', data.owner || '—'),
+    el('dt', 'sub', 'Next agent'), el('dd', '', data.next_agent || '—'),
+    el('dt', 'sub', 'Git revision'), revision));
+  const action = data.state === 'ready' && data.next_action;
+  if (data.note && data.note !== action) report.append(el('p', 'prose',
+    el('strong', '', data.kind === 'task' ? 'Task brief · ' : 'Handoff note · '), data.note));
+  if (data.review) report.append(el('p', 'prose', el('strong', '', 'Review · '), data.review));
+  if (action) report.append(el('p', 'prose', el('strong', '', 'Proposed action (untrusted) · '), action));
+  if (data.evidence) report.append(el('p', 'prose', el('strong', '', 'Reported evidence · '), data.evidence));
+  if (data.memory?.length) {
+    const decisions = el('section', '', el('h3', '', 'Linked decisions'));
+    for (const fact of data.memory) {
+      const row = el('article', '', el('div', 'line', el('code', '', fact.key || '—'),
+        span(words(fact.state), fact.state === 'unchanged' ? 'sub confirmed' : 'sub notice')));
+      if (fact.value != null) row.append(el('p', 'prose', fact.value));
+      const thread = /^(thread:[\w-]+#)([a-f\d]{40}|[a-f\d]{64})$/i.exec(fact.source);
+      if (fact.source && !thread) row.append(el('p', 'sub', 'Source · ', fact.source));
+      if (thread || fact.revision || fact.version) {
+        const label = thread ? 'Source · ' + thread[1] + thread[2].slice(0, 8) : 'Decision version';
+        const details = el('details', 'sub', el('summary', '', label));
+        if (thread) details.append(el('code', '', fact.source));
+        if (fact.version && fact.version !== thread?.[2])
+          details.append(el('p', '', 'Version · ', el('code', '', fact.version)));
+        if (fact.revision) details.append(el('p', '', 'Git revision · ', el('code', '', fact.revision),
+          ' · ', words(fact.revision_check)));
+        row.append(details);
+      }
+      decisions.append(row);
+    }
+    report.append(decisions);
+  }
+  report.append(resumeBrief(data));
+}
+
+// A slow read must not replace a newer selection or reopen a dismissed dialog.
+// Keep the picker, Close and live Stop usable throughout remote reads.
+let resumeRequest = 0;
+async function loadResume(item) {
+  const dialog = $('resumeDialog');
+  const request = ++resumeRequest;
+  const current = () => dialog.open && request === resumeRequest;
+  const status = $('resumeStatus');
+  const retry = $('resumeRetry');
+  const alert = dialog.querySelector('[role=alert]');
+  alert.textContent = '';
+  retry.hidden = true;
+  $('resumeReport').replaceChildren();
+  status.className = 'sub';
+  try {
+    if (!item) {
+      $('resumePicker').hidden = true;
+      $('resumeLimit').hidden = true;
+      status.textContent = 'Finding steps and tasks…';
+      const {items, agent, truncated} = await api('resume_list');
+      if (!current()) return;
+      if (!items?.length) {
+        status.textContent = 'No steps or tasks found for ' + (agent || 'this agent') +
+          (truncated ? ' in the records checked. The list is incomplete.' : '.');
+        return;
+      }
+      const select = $('resumeItem');
+      select.replaceChildren(...items.map(row => new Option(
+        (row.kind === 'step' ? 'Step' : 'Task') + ' · ' + row.id +
+        (row.status ? ' · ' + row.status.replaceAll('_', ' ') : ''), row.kind + ':' + row.id)));
+      select.onchange = () => loadResume(items[select.selectedIndex]);
+      $('resumeLimit').hidden = !truncated;
+      $('resumePicker').hidden = false;
+      item = items[0];
+    }
+    status.textContent = 'Checking ' + item.kind + '…';
+    const data = await api('resume', {kind: item.kind, id: item.id, budget: 768});
+    if (current()) renderResume(data);
+  } catch (error) {
+    if (!current()) return;
+    $('resumeReport').replaceChildren();
+    status.className = 'sub';
+    status.textContent = '';
+    alert.textContent = error.message || 'Could not read this handoff.';
+    retry.onclick = () => loadResume(item);
+    retry.hidden = false;
+  }
+}
+$('resume').onclick = () => {
+  if (busy || !home) return;
+  $('resumeDialog').showModal();
+  return loadResume();
+};
 
 const archive = $('archive');
 const search = archive.querySelector('form');

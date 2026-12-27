@@ -65,11 +65,11 @@ FILES = [
 MODULES = {
     "": (
         "__init__ config context demo extract hf knowledge library live local mirror protocol "
-        "recall recording records redact replay s3 store tasks threads validation workspace_ui"
+        "recall recording records redact replay resume s3 store tasks threads validation workspace_ui"
     ),
     "cli/": (
         "__init__ __main__ agents artifacts context hooks init_cmd knowledge mcp memory messages "
-        "session status steps task library thread thread_mcp workspace"
+        "resume session status steps task library thread thread_mcp workspace"
     ),
     "harness/": "__init__ base claude_code codex hermes openclaw",
 }
