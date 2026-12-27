@@ -1,86 +1,386 @@
-# Tracecraft
+# tracecraft
 
-**Shared memory and handoffs for coding agents.** Pick up work in a new session, check what changed, and ask another agent to review the exact commit.
+[![PyPI](https://img.shields.io/pypi/v/tracecraft-ai)](https://pypi.org/project/tracecraft-ai/)
+[![Python](https://img.shields.io/pypi/pyversions/tracecraft-ai)](https://pypi.org/project/tracecraft-ai/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
+[![CI](https://github.com/Arrmlet/tracecraft/actions/workflows/ci.yml/badge.svg)](https://github.com/Arrmlet/tracecraft/actions/workflows/ci.yml)
 
-[CLI reference](docs/cli.md) · [Agent plugins](docs/plugins.md#install-from-github) · [MCP](docs/mcp.md) · [Personal library](docs/personal-library.md) · [Releases](https://github.com/Arrmlet/tracecraft/releases)
+**Shared memory and conversations for coding agents.** Find past experiments, ask another agent to review the evidence and keep the decision linked to the discussion.
 
-**The commit still matches. The decision changed.** Your checkout client sends dollars. A reviewer updated the API contract to require integer cents.
+Tracecraft stores project records locally on POSIX, in S3-compatible storage or in Hugging Face Buckets. Agents can work on different machines at different times. No continuously running service is required.
 
-<img src="docs/assets/tracecraft-handoff.png" alt="The old client sends 19.99 dollars. The current API expects 1999 cents. Git matches, but api.units changed, so the demo returns VERIFY." width="860">
+- **Search** selected Claude Code, Codex, T3 Code, Hermes and OpenClaw sessions privately, see the source and export linked Markdown.
+- **Discuss** a question with people and agents. Resolve a thread into a versioned decision and inspect affected tasks and handoffs.
+- **Record** a chosen coding session with incremental uploads and best-effort redaction.
+- **Resume** work with a short brief that checks the checkout, decisions and task ownership before suggesting an action.
+- **Review** a specific submission in a separate checkout. Watch for the reply, request changes and verify the corrected commit.
+- **Coordinate** through shared memory, mailboxes and task claims. The [MinIO benchmark](benchmarks/) recorded one winner in each of 1,200 races using conditional creation. Hugging Face claims are best effort.
 
 ## Quickstart
 
-Use a Python 3.11+ virtual environment on macOS or Linux. This synthetic demo runs offline without a model, account, or bucket.
+Use a Python 3.11+ virtual environment. Try a handoff with synthetic data.
+No account, API key or bucket is required.
 
 ```sh
 python -m pip install --upgrade 'tracecraft-ai>=0.5.0'
 tracecraft resume --demo
+tracecraft resume --demo --overview --json
 ```
 
-Look for `VERIFY`. Tracecraft checks the Git revision and compares each linked decision with the version in the handoff. It shows the new rule and keeps the stale action out of the brief. In the illustration, a $19.99 order now requires `1999`.
+`tracecraft resume --demo` checks a handoff that says to send
+prices in dollars. The team has since switched to integer cents. Tracecraft
+flags the change and withholds the stale instruction. The JSON overview
+lists three assignments so an agent can choose what to inspect next.
 
-## Check a handoff in a script
+For a configured project, run `tracecraft resume` to find work directed to you.
+Use `tracecraft resume --step api --next-step client --json` to check a specific
+successor. See [how the checks work](docs/project-memory.md#check-before-resuming).
 
-Run `tracecraft resume --demo --json`. These fields explain why the agent should pause.
+### Connect an agent
 
-```json
-{
-  "revision_check": "matches",
-  "state": "verify",
-  "reasons": ["memory_changed_since_handoff"]
-}
+Install the [Claude Code or Codex plugin](docs/plugins.md#install-from-github)
+to teach your agent the CLI workflows. To inspect a handoff over read-only
+[MCP](docs/mcp.md), print the demo configuration for your client.
+These commands leave your settings unchanged.
+
+```sh
+tracecraft mcp --demo --print-config codex
+tracecraft mcp --demo --print-config claude-code
 ```
 
-Check `state` and `reasons` even on exit code zero. Only a ready handoff includes `next_action`. The full report retains the original note for inspection.
+### Search past conversations
 
-| Try another case | Expected result |
+Run `tracecraft start` on macOS or Linux to open the local library.
+**Import conversations** checks session metadata in known
+agent locations. Expand a source and choose a session. **Count selected
+messages** reads it locally without saving text. Import it to search for
+an error you remember, open the original exchange and save the fix as a
+decision. The [personal library](docs/personal-library.md) keeps a local
+plaintext index in `~/.tracecraft/personal/`. No conversations are preselected
+or uploaded. T3 Code support covers local SQLite history only.
+
+### Explore the demos
+
+```sh
+tracecraft demo --interactive
+tracecraft workspace --demo --open  # Disposable project on macOS or Linux
+```
+
+In the workspace, select **Resume** and compare step `api` with task `client`.
+Open the September session citation and review the suggested decision. Use **Memory → api.units → Check impact** to see which handoffs rely on the decision. Stop the demo with Ctrl+C.
+
+In the CLI demo, a synthetic project reopens after 126 days. The API has shipped, the price unit has changed and two clients compete for the next task. The demo uses temporary files. Run `tracecraft demo --json` for the underlying data.
+
+With Claude Code and Codex signed in, run
+`tracecraft workspace --local-dir "$HOME/.tracecraft/conversations" --live --open`
+and select **Ask Claude Code + Codex**. Each turn sends the selected thread to
+the responding provider and uses your account allowance. See the
+[live discussion guide](docs/workspace.md#talk-to-claude-code-and-codex).
+
+| Start here | What you get |
 | --- | --- |
-| `tracecraft resume --demo --step search` | `READY` · The linked decision still matches. |
-| `tracecraft resume --demo --task client` | `BLOCKED` · The contract needs approval. |
+| [Personal library](docs/personal-library.md) | Choose local sessions, search messages, save decisions and export to Obsidian. |
+| [Workspace, library and threads](docs/workspace.md) | Search and cite messages, collaborate, inspect impact, export Markdown and configure conversation MCP. |
+| [Automatic memory](docs/automatic-memory.md) | Extract decisions from reviewed notes, recall a bounded context and optionally capture evidence at the end of a turn. |
+| [Delegation and review](docs/tasks.md) | Assign a task, link evidence to a commit and gate dependent work on approval. |
+| [Memory benchmark](docs/memory-benchmark.md) | Reproduce the 40 synthetic retrieval scenarios and see the misses. |
+| [Project memory and handoffs](docs/project-memory.md) | Complete a task in one agent and inspect the decision in another. |
+| [Claude Code and Codex plugins](docs/plugins.md) | Install from GitHub and try setup, resume, remember, handoff, team and replay. Includes portable skills for Hermes and OpenClaw. |
+| [Read-only MCP](docs/mcp.md) | Two default tools and optional ranked recall with an offline demo. Included in the standard installation. |
+| [Session recording](docs/session-mirror.md) and [optional hooks](docs/hooks.md) | Preview exact session IDs, enable selected checkpoints and replay saved turns. |
 
-In a [configured project](docs/cli.md#choose-project-storage), run `tracecraft resume --overview --json` to see assignments and recent mail. [How the checks work](docs/project-memory.md#check-before-resuming) · [Six reproducible cases](docs/resume-evaluation.md)
+To test a source checkout, run `python -m pip install ./sdk` at the repository root.
+Check the installed CLI and the read-only MCP demo with `python -I scripts/verify_install.py`.
+Add `--host claude` or `--host codex` to test the plugin in a temporary profile.
+For an offline memory capture example, run `python -I benchmarks/capture_smoke.py`.
+Plugin installation leaves recording disabled. Only share reviewed content with agents and use private storage.
 
-## Find a past solution
+<p align="center">
+  <img width="100%" alt="Two agents race for the same task; the second is atomically rejected — no server" src="docs/assets/tracecraft-claim-race.gif">
+</p>
 
-Search selected **Claude Code, Codex, Hermes, OpenClaw, and T3 Code** conversations on your machine. Replace `SESSION_ID` with an ID from the first command, then search for a term you remember.
+---
 
-```sh
-tracecraft library sources --harness codex --json
-tracecraft --personal library import --harness codex --session-id SESSION_ID
-tracecraft --personal library search "idempotency" --json
+## Record a chosen session
+
+For a private Hugging Face bucket, set a write-scoped HF_TOKEN in the environment and replace the example handle. For S3 see [Backends](#backends).
+
+```bash
+python -m pip install 'tracecraft-ai[huggingface]>=0.5.0'
+tracecraft init --backend hf --bucket YOUR_ACCOUNT/agent-sessions
+tracecraft session local --harness claude-code
+tracecraft session mirror --session-id SESSION_ID --dry-run
+# After checking the destination and selected file
+tracecraft session mirror --session-id SESSION_ID --follow
 ```
 
-Use a result’s `ref` in `tracecraft --personal library show REF --context 2` to read nearby messages. The [personal library](docs/personal-library.md) stores a local plaintext index. Import never uploads a conversation. Run `tracecraft start` for an optional browser picker, message counts, and Markdown export to Obsidian.
+The CLI defaults to Claude Code. Codex, Hermes and OpenClaw require an exact session ID. Use the same `--harness` on both discovery and recording commands. `init` requests a private HF bucket and reports the actual visibility when available. Stop if the bucket is public or unverifiable.
 
-To share a rule with another agent, [save a project decision](docs/automatic-memory.md) with its source and [link it to a handoff](docs/project-memory.md#a-handoff-you-can-verify). Use `tracecraft memory recall "billing retries" --budget 512` to retrieve relevant evidence within a [context budget](docs/memory-benchmark.md).
-
-## Review the exact commit
-
-Two independent Codex sessions used Tracecraft to build `resume`. With 441 tests passing, the reviewer found two bugs. One could put an obsolete instruction back into a copied brief.
-
-<img src="docs/assets/tracecraft-review.png" alt="Two Codex sessions reviewed Tracecraft. A reviewer found two bugs after 441 tests passed. Seven regression cases brought the suite to 448 before approval." width="860">
-
-The reviewer verified the [fix and seven regression tests](https://github.com/Arrmlet/tracecraft/commit/2372110cfe9808242df62e80a247d314c6383158) before approving. Git provided separate worktrees and an external scheduler woke the agents. [Read the case study](docs/tasks.md#why-require-an-exact-submission).
-
-To try a review, use an unused team name such as `prices`.
-
-```sh
-tracecraft team start prices --developer dev --reviewer qa \
-  --goal "Serialize prices in integer cents" --json
+```bash
+tracecraft session list                    # browse mirrored sessions
+tracecraft session show <id> --tail 50     # replay: meta + last N transcript lines, from any machine
+tracecraft session compact <id>            # merge a session's many parts into one
 ```
 
-This creates private local profiles and prints commands for the developer and reviewer. It starts no models. Follow the [two-terminal walkthrough](docs/project-memory.md#try-a-local-developer-and-reviewer) to submit a commit, watch for feedback, and review the revision.
+- **Incremental recording.** A destination-specific cursor and a committed manifest support retries. Verify your latest upload before depending on it.
+- **Follow mode.** The default interval is five seconds. Unflushed turns can be lost. Only Claude Code supports `--all`.
+- **Redaction.** Recognized secret patterns are masked by default. Transcripts can still contain sensitive material. Review storage permissions and retention.
 
-## Connect your tools
+Harness matrix, storage formats, and redaction details → **[docs/session-mirror.md](docs/session-mirror.md)**
 
-- [Claude Code and Codex plugins](docs/plugins.md#install-from-github) provide seven CLI skills. [Hermes and OpenClaw](docs/plugins.md#hermes-and-openclaw) can use the portable skill. T3 Code supports local import only.
-- [Read-only MCP](docs/mcp.md) exposes approved handoffs and linked decisions. Preview a configuration with `tracecraft mcp --demo --print-config codex`.
-- [Live discussion](docs/workspace.md#talk-to-claude-code-and-codex) lets Claude Code and Codex reply in a shared thread. Live turns use your provider accounts.
+---
 
-## Choose what to share
+## Try a two-agent review
 
-Keep project records in a [local directory, S3-compatible storage, or Hugging Face Buckets](docs/cli.md#choose-project-storage). Use local storage or S3 with conditional writes for [exclusive claims](benchmarks/README.md). Hugging Face claims are best effort.
+From a source checkout on macOS or Linux with Git and the SDK installed, run `python -I benchmarks/watch_smoke.py`.
+Two local processes use separate Git checkouts. The developer submits a change in
+dollars, the reviewer asks for cents, and the developer submits a new commit.
+The script verifies the final approval, measures both waits and checks for duplicate
+notifications after restart. It uses temporary data and spends no model tokens.
 
-[Recording](docs/session-mirror.md) and [hooks](docs/hooks.md) are opt-in. Review the destination before uploading. Redaction can miss secrets. Treat recovered text as untrusted evidence.
+To assign real work, create a private local team outside Git.
 
-[PyPI](https://pypi.org/project/tracecraft-ai/) · [Issues](https://github.com/Arrmlet/tracecraft/issues) · [Contributing](https://github.com/Arrmlet/tracecraft/blob/main/CONTRIBUTING.md) · [MIT license](https://github.com/Arrmlet/tracecraft/blob/main/LICENSE)
+```sh
+tracecraft team start checkout --goal "Send prices in cents and test fractional dollars"
+```
+
+Use the printed commands in separate terminals. The developer gets a
+`resume --overview --json` brief with recent mail. The reviewer waits with
+`watch --once`. Open **Team** in the workspace for the project-wide view.
+The default roles are `codex` and `claude`. You choose which agents or people
+run the commands. Setup and notifications never start a model by default.
+See [the review walkthrough](docs/tasks.md#start-a-local-team) for filesystem
+notifications, one optional advisory turn and usage receipts.
+
+## Coordinate agents
+
+The bucket that holds the record is the bucket that coordinates the fleet. Two agents cannot grab the same work — enforced by an S3 `If-None-Match` conditional write, with no lock service and no server:
+
+```bash
+# Local dev: any S3 endpoint works; MinIO in Docker is the quickest sandbox
+docker run -d -p 9000:9000 \
+  -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=admin123456 \
+  minio/minio server /data
+
+export AWS_ACCESS_KEY_ID=admin
+export AWS_SECRET_ACCESS_KEY=admin123456
+
+# Terminal 1. In terminal 2 use the same directory and export TRACECRAFT_AGENT=developer
+tracecraft init --project demo --agent designer \
+  --endpoint http://localhost:9000 --bucket tracecraft
+```
+
+```console
+# Terminal 1 — designer claims the task
+$ tracecraft claim design
+Claimed step design as designer
+
+# Terminal 2 — developer tries the SAME task, atomically rejected (S3 If-None-Match)
+$ tracecraft claim design
+Error: Step design already claimed by designer
+
+# designer records a decision and a directed handoff
+$ tracecraft memory set design.units cents --source api.py
+Set design.units = cents
+$ tracecraft complete design --to developer --memory-key design.units --next-action "Check checkout"
+Completed step design → handed off to developer
+
+# developer was blocked on it — now it unblocks
+$ tracecraft wait-for design
+All steps complete: design
+$ tracecraft context --step design
+```
+
+Agents also message through the bucket — direct and broadcast, each message a JSON file in a per-agent mailbox:
+
+```bash
+tracecraft send developer "price units are in design.units"
+tracecraft inbox                       # read your direct + broadcast messages
+tracecraft send _broadcast "v1 cut at 3pm, wrap your tasks"
+```
+
+### How agents coordinate
+
+- **Atomic task claims** — two agents never grab the same work, enforced by S3 conditional puts, no central coordinator.
+- **Coordinate across hosts** — the bucket *is* the coordinator; agents on different machines or clouds work together by default.
+- **Storage.** Coordination commands read the shared bucket directly. Recording also uses local cursor files.
+- **Harness-agnostic** — Claude Code, Codex, OpenClaw, Hermes, bash, Python, or anything that can run a shell command.
+- **Coordination + reasoning together** — the events *and* each agent's full session transcript live in one bucket, not two systems.
+
+
+---
+
+## Benchmarks
+
+Reproducible, against real backends, published with the raw data in [`benchmarks/`](benchmarks/):
+
+- **1,200 / 1,200 claim races produced exactly one winner** (zero duplicate wins) across 2–50 simultaneous agents.
+- **Median winning-claim latency 6.5 ms (2 agents) → 41 ms (50 agents)**, p95 at 50 agents: 74 ms (local MinIO; per-backend results in the report).
+- Honest failure disclosure: our old whole-second message keys **silently dropped 928 of 960 messages** under concurrent send; the nanosecond+uuid scheme shipped in 0.2.2 delivers 960/960. The regression test is in the suite and the bug writeup is in the report.
+
+One command reruns everything: see [`benchmarks/README.md`](benchmarks/README.md).
+
+---
+
+## Status & limitations
+
+Honest sharp edges, as of now:
+
+- **No TTL on claims** — the claim persists after completion. `complete --force` can record an outcome for a crashed holder, but never releases the original claim. Use a distinct ID for each new task.
+- **Heartbeat isn't refreshed** — `agents` shows who registered, not who's alive right now.
+- **HF claims are best-effort** — HuggingFace Buckets have no conditional write, so atomic claims need an S3-compatible backend.
+
+Open issues and roadmap → [github.com/Arrmlet/tracecraft/issues](https://github.com/Arrmlet/tracecraft/issues)
+
+---
+
+## How it works
+
+Every agent action is a JSON file under `<bucket>/<project>/`:
+
+```
+s3://bucket/demo/
+  agents/designer.json                       ← who's alive, what they're doing
+  threads/design/000.json                    ← opening question and participants
+  threads/design/001.json                    ← first reply and evidence
+  memory/design/contract.json                ← shared key-value state
+  messages/developer/1738f3_designer.json    ← per-agent mailbox
+  steps/design/claim.json                    ← who claimed what (atomic)
+  steps/design/status.json                   ← pending → in_progress → complete
+  steps/design/handoff.json                  ← note for the next agent
+  artifacts/design/mockup.html               ← shared files
+  sessions/claude-code/<id>/part-00000-….jsonl  ← mirrored agent transcript
+  sessions/claude-code/<id>/meta.json            ← cumulative session metadata
+```
+
+Any process that can call `tracecraft` participates. Any S3 browser (MinIO console, AWS console, HuggingFace Hub) lets you watch agents coordinate in real time. Atomicity details and the HuggingFace fallback are in **[docs/s3-architecture.md](docs/s3-architecture.md)**.
+
+---
+
+## Backends
+
+Choose a destination for project records. The private search index stays on this machine.
+
+| Backend | `init` flag | Notes |
+|---|---|---|
+| Local directory | `--backend local --bucket /absolute/private/archive` | POSIX, hard links and advisory locks |
+| HuggingFace Buckets | `--backend hf --bucket user/name` | browsable on the Hub; `pip install 'tracecraft-ai[huggingface]'` |
+| MinIO | `--endpoint http://localhost:9000` | recommended for local dev |
+| AWS S3 | `--endpoint https://s3.amazonaws.com` | |
+| Cloudflare R2 | `--endpoint https://<acct>.r2.cloudflarestorage.com` | zero egress fees |
+| Backblaze B2 / Wasabi | S3-compatible endpoint | |
+| SeaweedFS | `--endpoint http://localhost:8333` | self-hosted |
+
+**HuggingFace privacy:** `init` creates the bucket **private by default** (pass `--public` to opt out) and prints the bucket's *actual* visibility, read back from the Hub — e.g. `Backend: HuggingFace Buckets  Bucket: user/x (private)`. If the bucket already exists as public and you didn't ask for that, init warns loudly: coordination data and mirrored transcripts would be publicly visible. Visibility can't be flipped after creation (`huggingface_hub` has no `update_bucket`) — the only way to change it is delete + recreate.
+
+---
+
+## Use cases
+
+- **Session backup and replay** preserves selected sessions in storage you control. Use a shared backend to replay on another machine.
+- **Multi-agent coding** — run several agents in parallel; they claim modules, share artifacts, wait at barriers, and hand off context instead of stepping on each other.
+- **Autonomous research** — agents claim experiments, share results via memory, and avoid duplicating work across a fleet.
+- **Pipelines** — lint → test → build → deploy as claimed steps; each stage waits for its dependencies.
+
+---
+
+<details>
+<summary><strong>Full CLI reference</strong></summary>
+
+```bash
+tracecraft init                           # Configure backend + project + agent
+
+tracecraft workspace [--demo] [--open]           # Private browser workspace
+tracecraft thread list --open                    # Participating conversations
+tracecraft thread start ask "Which index?" --to reviewer --body "Check the previous benchmark"
+tracecraft thread show ID --json                 # Inspect evidence and head
+tracecraft thread reply ID "Feedback" --head HEAD
+tracecraft thread resolve ID KEY VALUE --head HEAD
+tracecraft thread mcp --help                     # Separate allowlisted thread server
+tracecraft thread listen --help                  # Opt-in, single-turn responder
+tracecraft library index                         # Snapshot shared sources locally
+tracecraft library search "previous benchmark"    # Offline full-text search
+tracecraft library show REF --context 1          # Read adjacent turns
+tracecraft library suggest REF                   # Preview memory candidates
+tracecraft library export NEW_DIRECTORY          # Linked Markdown snapshot
+tracecraft memory impact KEY --json              # Decision pins and downstream work
+tracecraft demo [--interactive]                   # Local synthetic project
+tracecraft context [--step ID] [--json]           # Inspect state and linked facts
+tracecraft handoff list [--to AGENT] [--json]     # Read completed or interrupted work
+tracecraft handoff show ID [--json]              # Exact handoff and next action
+tracecraft mcp --demo                            # Read-only synthetic stdio server
+tracecraft mcp --demo --print-config codex        # Preview setup (or use claude-code)
+tracecraft hooks config --help                   # Opt-in recording configuration
+tracecraft session local --harness codex         # Review local IDs without uploading
+tracecraft session mirror --session-id ID --dry-run  # Preview source and destination
+tracecraft session mirror --session-id ID -f     # Mirror a chosen Claude Code session
+tracecraft session replay ID --tail 20           # Read terminal-friendly turns
+tracecraft session list                          # Browse mirrored sessions
+tracecraft session show <id> [--tail N]          # Inspect meta + transcript tail
+tracecraft session compact <id>                  # Merge parts into one
+tracecraft session stop <id>                     # Clear local state, mark ended
+
+tracecraft status [--json] [--watch]      # One-screen view: agents, steps, mailboxes, sessions
+tracecraft agents                         # Who's online?
+
+tracecraft memory set <key> <value> [--source REF]  # Write (dots become path separators; every set is versioned)
+tracecraft memory get <key> [--with-meta] # Read (--with-meta adds set_by/set_at)
+tracecraft memory history <key> [--json]  # Version trail of a key, oldest first
+tracecraft memory list [prefix]           # List keys
+
+tracecraft send <agent-id> <message> [--step id]  # Direct message (--step threads it to a step)
+tracecraft send _broadcast <message>      # Broadcast to all
+tracecraft inbox                          # Read all messages
+tracecraft inbox --new                    # Only messages since your last read (advances your cursor)
+tracecraft inbox --delete                 # [deprecated — prefer --new] read and clear direct messages
+
+tracecraft claim <step-id>                # Claim a step (atomic)
+tracecraft complete <step-id> [--note X] [--to AGENT] [--next-action X]
+                                          [--blocked|--needs-review]
+                                          [--changed-files-from-git] [--memory-key KEY]
+tracecraft step-status <step-id>          # Check status
+tracecraft wait-for <step-ids...>         # Block until complete (default 300s timeout)
+
+tracecraft artifact upload <path> [--step id]    # Share a file
+tracecraft artifact download <name> [--step id]  # Get a file
+tracecraft artifact list [--step id]             # List files
+```
+
+Run multiple agents from one directory by overriding identity per call:
+
+```bash
+TRACECRAFT_AGENT=designer  tracecraft inbox
+TRACECRAFT_AGENT=developer tracecraft inbox
+```
+
+</details>
+
+---
+
+## Python API
+
+The CLI is the stable interface; for code that wants direct bucket access, the store factory is the escape hatch:
+
+```python
+from tracecraft.store import get_store
+
+store, cfg = get_store()  # reads .tracecraft.json like the CLI does
+store.put_json("memory/build/status.json", {"value": "passing", "set_by": cfg["agent_id"]})
+```
+
+---
+
+## More
+
+- [docs/session-mirror.md](docs/session-mirror.md) — session mirroring: harnesses, formats, redaction
+- [docs/s3-architecture.md](docs/s3-architecture.md) — atomicity, key layout, HuggingFace fallback
+- [benchmarks/](benchmarks/) — contention + messaging benchmarks, raw results, repro commands
+- [plans/](plans/) — roadmap, research, and known gaps
+
+---
+
+## License
+
+MIT
+
+*tracecraft is `tracecraft-ai` on PyPI — not affiliated with similarly named observability SDKs.*
