@@ -38,6 +38,7 @@ HTML = r"""<!doctype html>
     <div class="project-actions">
       <button id="askBoth" data-icon="discuss" hidden>Ask Claude Code + Codex</button>
       <button id="resume" data-icon="resume" aria-haspopup="dialog" disabled>Resume</button>
+      <button id="team" data-icon="team" aria-haspopup="dialog" disabled>Team</button>
     </div>
     <nav aria-label="Workspace">
       <button class="plain" id="threads" data-icon="threads" aria-pressed="true">Threads</button>
@@ -75,6 +76,18 @@ HTML = r"""<!doctype html>
   <p role="alert"></p>
   <button id="resumeRetry" hidden>Try again</button>
   <div id="resumeReport"></div>
+</dialog>
+<dialog id="teamDialog" aria-labelledby="teamTitle">
+  <div class="line">
+    <h2 id="teamTitle" tabindex="-1" autofocus>Team tasks</h2>
+    <div class="actions">
+      <button id="teamRefresh" data-icon="refresh">Refresh</button>
+      <button class="cancel plain" data-icon="close" aria-label="Close team tasks"></button>
+    </div>
+  </div>
+  <p id="teamStatus" role="status" class="sub"></p>
+  <p role="alert"></p>
+  <div id="teamList"></div>
 </dialog>
 <dialog id="liveDialog" aria-labelledby="liveTitle">
   <form autocomplete="off">
@@ -255,7 +268,8 @@ kbd { margin-left: auto; border: 1px solid var(--edge); padding: 0 5px; border-r
 body[aria-busy] { cursor: progress; }
 body[aria-busy] #refresh { background: var(--active); }
 #feedback { background: var(--paper); padding: 8px 20px; }
-.project-actions { display: grid; gap: 8px; margin-bottom: 16px; }
+.project-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+#askBoth { grid-column: 1 / -1; }
 .project-actions button { min-height: 36px; }
 #backgroundRun {
   display: flex; justify-content: center; align-items: center; gap: 12px;
@@ -406,8 +420,21 @@ label .sub { display: inline-block; font-weight: 400; }
 #archive button { flex: none; }
 #results { overflow-y: auto; max-height: 52dvh; }
 #results .row { flex-wrap: wrap; }
-#resumeDialog { width: min(680px, calc(100vw - 24px)); }
-#resumeTitle:focus { outline: none; }
+#teamDialog, #resumeDialog { width: min(680px, calc(100vw - 24px)); }
+#teamTitle:focus, #resumeTitle:focus { outline: none; }
+#teamStatus { margin: 4px 0 16px; }
+#teamList > section { border-top: 1px solid var(--edge); }
+.team-task {
+  width: 100%; display: grid; grid-template-columns: 1fr 150px 1fr auto; text-align: left;
+  gap: 12px; padding: 12px 8px; border: none; font-size: 14px; min-height: 48px;
+}
+.team-task:enabled:hover, .team-task[aria-expanded=true] { background: var(--raised); }
+.team-task[aria-expanded=true] svg { transform: rotate(180deg); }
+.team-task .sub { display: block; }
+#teamDetail { padding: 12px 8px 20px; }
+#teamDetail dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 12px 0 0; }
+#teamDetail dt { color: var(--muted); }
+#teamDetail dd { margin: 0; }
 #resumePicker, #resumeStatus, #resumeRetry, #resumeDialog [role=alert] { margin-top: 16px; }
 #resumeStatus.status { font-size: 15px; font-weight: 600; }
 #resumeReport section { margin-top: 16px; border-top: 1px solid var(--edge); padding-top: 16px; }
@@ -452,6 +479,13 @@ label .sub { display: inline-block; font-weight: 400; }
   #back { display: flex; flex: none; padding-left: var(--pad); align-self: flex-start; }
   .project-actions { display: flex; flex-wrap: wrap; }
   .project-actions button { flex: auto; min-height: 44px; }
+  #teamDialog button { min-height: 44px; }
+  #teamDialog .cancel { min-width: 44px; }
+  .team-task { grid-template-columns: 1fr auto auto; gap: 4px 8px; }
+  .team-task > .sub { grid-column: 1 / 3; }
+  .team-task svg { grid-area: 1 / 3 / 3 / 4; }
+  #teamDetail dl { grid-template-columns: 1fr; gap: 2px; }
+  #teamDetail dd { margin-bottom: 6px; }
   #resumeReport dl { grid-template-columns: auto 1fr; }
   #resumeReport summary { padding-block: 13px; }
   #askBoth:enabled { background: var(--ink); color: var(--paper); border-color: var(--ink); }
@@ -542,6 +576,8 @@ function el(tag, cls, ...children) {
 }
 const span = (text, cls = '') => el('span', cls, text);
 const paths = {
+  team: 'M14 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 3a4 4 0 0 1 0 8m2 4a4 4 0 0 1 4 4v2',
+  expand: 'M6 9l6 6 6-6',
   resume: 'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l3 2',
   search: 'M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
   threads: 'M7 17l-4 4V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2zM8 9h8M8 12h5',
@@ -925,7 +961,7 @@ async function refresh() {
   if (home.live) $('backend').append(' · Live agents');
   $('askBoth').hidden = !home.live || home.demo;
   $('identity').replaceChildren(avatar(home.agent), span(home.agent, 'ellipsis'));
-  $('resume').disabled = $('memory').disabled = $('new').disabled = $('search').disabled = false;
+  $('team').disabled = $('resume').disabled = $('memory').disabled = $('new').disabled = $('search').disabled = false;
   if (memory) return render();
   const list = home.threads.filter(matches);
   const selected = list.find(t => t.id === (thread?.id || home.active_thread)) || list[0];
@@ -1318,6 +1354,108 @@ $('resume').onclick = () => {
   if (busy || !home) return;
   $('resumeDialog').showModal();
   return loadResume();
+};
+
+function renderTeamDetail(panel, item, data) {
+  const fields = el('dl');
+  const add = (name, value, cls = '') => fields.append(el('dt', '', name), el('dd', cls, value));
+  add('Assignee', data.assignee);
+  add('Reviewer', data.reviewer);
+  if (item.depends_on.length > 1) add('Depends on', item.depends_on.join(', '));
+  if (data.blocked_by.length) add('Blocked by', data.blocked_by.join(', '), 'notice');
+  if (data.changed_keys?.length) add('Changed decisions', data.changed_keys.join(', '), 'notice');
+  const sub = data.submission;
+  if (sub) {
+    add('Submission', el('code', '', sub.id));
+    add('Git revision', sub.revision ? el('code', '', sub.revision) : 'Not recorded');
+    if (sub.revision) add('Local checkout', data.revision_check,
+      data.revision_check === 'matches' ? 'confirmed' : 'notice');
+    add('Note', sub.note, 'prose');
+    add('Evidence', sub.evidence, 'prose');
+    if (data.review) add('Review', data.review, 'prose');
+  }
+  panel.replaceChildren(el('p', 'prose', data.brief), fields);
+}
+
+// One expanded task at a time. Switching tasks or refreshing invalidates late replies.
+let teamRequest = 0, teamSelection;
+function teamRow(item) {
+  const {task, status, next_agent, head, depends_on} = item;
+  const label = {assigned:'Assigned', in_progress:'In progress', submitted:'Submitted',
+    changes_requested:'Changes requested', approved:'Approved'}[status];
+  const tone = {approved:'confirmed', submitted:'open', changes_requested:'notice'}[status] || '';
+  const name = el('span', '', el('strong', '', task));
+  if (depends_on.length) name.append(span(depends_on.length === 1
+    ? 'Depends on ' + depends_on[0] : depends_on.length + ' dependencies', 'sub'));
+  const toggle = button(name, expand, 'team-task');
+  toggle.setAttribute('data-task', task);
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.append(span(label, 'status ' + tone), span(next_agent ? 'Next · ' + next_agent : 'Complete', 'sub'),
+    icon('expand'));
+  const panel = el('div');
+  panel.hidden = true;
+  panel.setAttribute('role', 'status');
+
+  async function expand() {
+    const request = ++teamRequest;
+    const previous = teamSelection;
+    if (previous) {
+      previous.toggle.setAttribute('aria-expanded', 'false');
+      previous.toggle.removeAttribute('aria-controls');
+      previous.panel.hidden = true;
+      previous.panel.id = '';
+      previous.panel.replaceChildren();
+      teamSelection = null;
+      if (previous.toggle === toggle) return;
+    }
+    teamSelection = {toggle, panel};
+    toggle.setAttribute('aria-expanded', 'true');
+    toggle.setAttribute('aria-controls', 'teamDetail');
+    panel.id = 'teamDetail';
+    panel.hidden = false;
+    panel.textContent = 'Checking task…';
+    const current = () => $('teamDialog').open && request === teamRequest;
+    try {
+      const data = await api('team_task', {id:task, head});
+      if (current()) renderTeamDetail(panel, item, data);
+    } catch (error) {
+      if (current()) panel.replaceChildren(el('p', 'notice', error.message || 'Could not read task.'));
+    }
+  }
+  return el('section', '', toggle, panel);
+}
+
+async function loadTeam() {
+  const request = ++teamRequest;
+  const dialog = $('teamDialog');
+  const status = $('teamStatus');
+  const alert = dialog.querySelector('[role=alert]');
+  const list = $('teamList');
+  const current = () => dialog.open && request === teamRequest;
+  teamSelection = null;
+  list.replaceChildren();
+  alert.textContent = '';
+  status.textContent = 'Loading project tasks…';
+  $('teamRefresh').disabled = true;
+  try {
+    const {items} = await api('team_list');
+    if (!current()) return;
+    const approved = items.filter(t => t.status === 'approved').length;
+    status.textContent = items.length ? approved + ' of ' + items.length + ' approved' : 'No tasks in this project.';
+    list.replaceChildren(...items.map(teamRow));
+  } catch (error) {
+    if (!current()) return;
+    status.textContent = '';
+    alert.textContent = error.message || 'Could not read project tasks.';
+  } finally {
+    if (current()) $('teamRefresh').disabled = false;
+  }
+}
+$('teamRefresh').onclick = loadTeam;
+$('team').onclick = () => {
+  if (busy || !home) return;
+  $('teamDialog').showModal();
+  return loadTeam();
 };
 
 const archive = $('archive');
