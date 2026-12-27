@@ -13,6 +13,7 @@ Tracecraft stores project records locally on POSIX, in S3-compatible storage or 
 - **Discuss** a question with people and agents. Resolve a thread into a versioned decision and inspect affected tasks and handoffs.
 - **Record** a chosen coding session with incremental uploads and best-effort redaction.
 - **Resume** work with a short brief that checks the checkout, decisions and task ownership before suggesting an action.
+- **Review** a specific submission in a separate checkout. Watch for the reply, request changes and verify the corrected commit.
 - **Coordinate** through shared memory, mailboxes and task claims. The [MinIO benchmark](benchmarks/) recorded one winner in each of 1,200 races using conditional creation. Hugging Face claims are best effort.
 
 ## Try 0.5.0 from this checkout
@@ -104,6 +105,28 @@ tracecraft session compact <id>            # merge a session's many parts into o
 Harness matrix, storage formats, and redaction details → **[docs/session-mirror.md](docs/session-mirror.md)**
 
 ---
+
+## Try a two-agent review
+
+On macOS or Linux with Git and the SDK installed, run `python -I benchmarks/watch_smoke.py`.
+Two local processes use separate Git checkouts. The developer submits a change in
+dollars, the reviewer asks for cents, and the developer submits a new commit.
+The script verifies the final approval, measures both waits and checks for duplicate
+notifications after restart. It uses temporary data and spends no model tokens.
+
+To assign real work, create a private local team outside Git.
+
+```sh
+tracecraft team start checkout --goal "Send prices in cents and test fractional dollars"
+```
+
+Use the printed commands in separate terminals. The developer gets a
+`resume --overview --json` brief with recent mail. The reviewer waits with
+`watch --once`. Open **Team** in the workspace for the project-wide view.
+The default roles are `codex` and `claude`. You choose which agents or people
+run the commands. Setup and notifications never start a model by default.
+See [the review walkthrough](docs/tasks.md#start-a-local-team) for filesystem
+notifications, one optional advisory turn and usage receipts.
 
 ## Coordinate agents
 

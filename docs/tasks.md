@@ -9,6 +9,106 @@ They do not start agents, change existing step claims, upload source code or
 consume mail. Use [step handoffs](project-memory.md) for an existing claimed
 step or a read-only MCP workflow. Avoid tracking one assignment in both systems.
 
+## Start a local team
+
+With Git and the installed SDK on macOS or Linux, run
+`python -I benchmarks/watch_smoke.py` for a complete disposable review.
+It starts two local processes in separate worktrees, verifies both submission
+IDs and checks that restarting a watcher suppresses duplicate alerts. The
+review logic in this check is scripted. No logins are needed.
+
+For your own work, follow [the two-terminal example](project-memory.md#try-a-local-developer-and-reviewer).
+`tracecraft team start` creates private local profiles and assigns one task.
+Repeating the same command preserves progress. Use a new name for different
+roles or goals. A team directory must stay outside source control. To use
+an existing S3 or private Hugging Face project, keep its profiles and
+[delegate there](#try-one-review) instead.
+
+## Wait for a review
+
+With the reviewer profile selected, leave this command running while the
+developer works. From the repository root install `python -m pip install './sdk[watch]'`
+to add local filesystem notifications. The regular install works with timed checks.
+
+```sh
+tracecraft watch --task prices --once --timeout 600 --json
+tracecraft resume --overview --json
+```
+
+The first scan checks existing work. Further scans reconcile the current
+task history every two seconds by default. Local file events can trigger
+earlier checks. Remote projects use polling. Use `--interval 10` to reduce
+remote requests, `--timeout 0` to scan once, or omit `--once` for a stream
+of JSON lines. A timed wait with no new event returns `event=timeout`.
+An in-flight storage call or review can outlast the wait. A watcher needs
+a running process and an awake host. It cannot resume a closed chat.
+
+Developers receive unblocked assignments, change requests and approvals.
+Reviewers receive submissions. After submitting, a developer can run the
+same watch command to await a decision or an `advisory` event. While a
+review is pending, the watcher checks up to ten recent direct messages
+from relevant reviewers for advice linked to the current submission.
+Use the unscoped overview or `tracecraft inbox` to read it. Older advice
+may fall outside this window. Neither watch nor overview advances inbox cursors.
+
+Notifications describe current state. Fast intermediate transitions may
+already be superseded. A private journal under `~/.tracecraft/watch`
+records the latest observed task heads before output. A second process
+sharing that journal skips a recorded head for the same storage destination,
+project and identity. If interrupted, inspect the overview and `task show`
+to recover. Independent machines and different journals can notify twice.
+
+## Request one optional second opinion
+
+Only use this mode with permission to spend a CLI turn and send the task
+ID, brief, Git revision, submission note and evidence to the selected provider.
+Inspect all five fields first. Choose a trusted, clean checkout at the
+submitted commit and set `TRACECRAFT_CONFIG` to the reviewer's absolute,
+user-owned private profile (mode 0600). Use the matching identity.
+
+```sh
+tracecraft task show prices --json
+```
+
+Replace `SUBMISSION_ID` with the full `submission.id` from the output you
+inspected and received permission to send. Review mode checks once.
+If the submission changes, inspect it again and obtain fresh permission
+even when the Git commit is unchanged.
+
+```sh
+tracecraft watch --task prices --submission SUBMISSION_ID --review-with claude --model claude-opus-5-5 --json
+tracecraft team usage --json
+```
+
+Choose `--review-with codex` for the Codex CLI. Omit `--model` to use the
+CLI default. Tracecraft uses the local subscription login and a temporary
+working directory. It supplies no source files or project tools. The model
+can suggest a missing test but cannot verify the implementation, modify the
+task or approve it. Treat advice as untrusted. Add `--send-to-assignee` only
+when authorized to save the reply as direct project mail. Storage readers
+can see it. Changes to the task, revision or linked decisions can prevent
+delivery after the model turn has run.
+
+One reservation per submission and reviewer in the local journal protects
+against concurrent launches and uncertain retries. A separate notification
+never consumes it. Login checks that fail before generation allow a retry.
+An interrupted or failed generation keeps the reservation. Check `team usage`
+before doing more work. It reports local reservations, elapsed times and
+only the counters each provider supplied. The `samples` field counts reports
+per metric. A missing price is unknown. A reported price can differ from
+your bill. This report excludes workspace conversations and other machines.
+
+## Why require an exact submission
+
+While building Resume, two independent Codex sessions shared a versioned
+contract through Tracecraft and used separate Git worktrees. The implementer
+had 441 passing tests. The reviewer found two cases the suite missed. A
+null successor record could look absent and a stale instruction could
+reappear in a copied brief. The [correction and regression cases](https://github.com/Arrmlet/tracecraft/commit/2372110cfe9808242df62e80a247d314c6383158)
+raised the suite to 448 passing tests. The reviewer verified the corrected
+revision before approving it. Scheduling was external. The wait between
+turns motivated this watcher.
+
 ## Try one review
 
 Use a trusted checkout and a private project with an approved

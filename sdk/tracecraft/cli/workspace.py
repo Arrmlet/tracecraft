@@ -35,6 +35,23 @@ def dispatch(store, cfg, data, live=None):
     """Route an explicit set of operations. Never take storage paths or identity from JS."""
     agent = cfg["agent_id"]
     action = data["action"]
+    if action == "team_list":
+        # One project listing. Only follow dependencies and decision pins on expansion.
+        fields = ("task", "status", "next_agent", "depends_on", "head")
+        return {"items": [{k: row[k] for k in fields} for row in tasks.iter_tasks(store)]}
+    if action == "team_task":
+        row = tasks.show(store, data["id"])
+        require(row["head"] == data["head"], "Task changed. Refresh the team list.")
+        fields = ("brief", "assignee", "reviewer", "blocked_by", "changed_keys", "revision_check")
+        detail = {k: row[k] for k in fields if k in row}
+        if "submission" in row:
+            sub = row["submission"]
+            detail["submission"] = {
+                k: sub[k] for k in ("id", "revision", "note", "evidence") if k in sub
+            }
+        if "review" in row:
+            detail["review"] = row["review"]["note"]
+        return detail
     if action in ("resume_list", "resume"):
         from tracecraft import resume
 

@@ -95,6 +95,16 @@ def verify(home, hosts):
             "Expected a bounded brief with the corrected decision and no stale proposal",
         )
         print("OK  Resume detected a changed decision and withheld the stale action")
+        overview = json.loads(cli("resume", "--demo", "--overview", "--json"))
+        check(
+            overview["selection"] == "ambiguous"
+            and overview["report"] is None
+            and {row["id"] for row in overview["items"]} == {"api", "client", "search"},
+            "Expected three assignments and no automatic selection",
+        )
+        check("--review-with" in cli("watch", "--help"), "Watch command unavailable")
+        check("--goal" in cli("team", "start", "--help"), "Team setup unavailable")
+        print("OK  Resume overview, team setup and task notifications")
 
     config = json.loads(cli("mcp", "--demo", "--print-config", "claude-code"))["mcpServers"][
         "tracecraft-demo"

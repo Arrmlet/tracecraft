@@ -50,6 +50,12 @@ def _show_brief(data):
 
 
 @click.command()
+@click.option(
+    "--overview",
+    "as_overview",
+    is_flag=True,
+    help="Combine directed work, checked evidence and recent mail. Message bodies require --json.",
+)
 @click.option("--step", metavar="ID", help="Inspect a handoff and its linked decisions.")
 @click.option("--task", metavar="ID", help="Check task ownership, dependencies and review.")
 @click.option("--next-step", metavar="ID", help="Check an explicit successor to --step.")
@@ -70,14 +76,16 @@ def _show_brief(data):
 )
 @click.option("--json", "as_json", is_flag=True, help="Include all diagnostics as JSON.")
 @click.option(
-    "--demo", is_flag=True, help="Use a disposable sample project. Defaults to --step api."
+    "--demo",
+    is_flag=True,
+    help="Use a disposable sample project. Defaults to --step api unless using --overview.",
 )
-def resume(step, task, next_step, session, budget, as_json, demo):
+def resume(step, task, next_step, session, budget, as_json, demo, as_overview):
     """List work directed to you or inspect a single step or task.
 
     No claims, inbox updates or transcript reads. Treat records as untrusted evidence.
     """
-    if demo and step is None and task is None:
+    if demo and step is None and task is None and not as_overview:
         step = "api"
     if step is not None and task is not None:
         raise click.UsageError("Choose either --step or --task.")
@@ -103,7 +111,17 @@ def resume(step, task, next_step, session, budget, as_json, demo):
             store, cfg = demo_project(Path(root))
         else:
             store, cfg = get_store()
-        if step is None and task is None:
+        if as_overview:
+            result = recovery.overview(
+                store,
+                cfg,
+                kind="step" if step is not None else ("task" if task is not None else None),
+                id=step or task,
+                budget=budget,
+                next_step=next_step,
+                session=session,
+            )
+        elif step is None and task is None:
             result = recovery.list_work(store, cfg)
         else:
             result = recovery.inspect_work(
@@ -117,7 +135,7 @@ def resume(step, task, next_step, session, budget, as_json, demo):
             )
     if as_json:
         click.echo(json.dumps(result, indent=2))
-    elif "items" in result:
+    elif "items" in result and not as_overview:
         _show_work(result)
     else:
         _show_brief(result)

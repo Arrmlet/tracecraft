@@ -24,6 +24,20 @@ unclaimed. The workspace checks the checkout where the server started.
 Use the [CLI](project-memory.md#check-before-resuming) for an explicit
 successor or recording check and for a different byte budget.
 
+## Track a team
+
+Choose **Team** to inspect project tasks across all roles. The list shows the
+approval count, status, dependencies and next agent. In the demo, expand
+`client` to see why `contract` blocks it. A submitted task includes the
+submission ID, recorded commit, local checkout check, note, evidence and any
+review feedback. Use **Refresh** after a handoff. Opening a stale row asks
+you to refresh before inspecting it.
+
+This view reads the project task history on demand. It does not run reviewers
+or make decisions. Keep the workspace link private. For a new private project
+see [local team setup](tasks.md#start-a-local-team). For notifications leave
+`tracecraft watch` running in the appropriate role's terminal.
+
 ## Talk to Claude Code and Codex
 
 Install both CLIs on your PATH. From a trusted terminal, confirm that
