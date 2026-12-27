@@ -84,6 +84,17 @@ def verify(home, hosts):
         metadata = json.loads(cli("library", "sources", "--harness", "t3code", "--json"))
         check(metadata == [], "Expected an empty T3 Code history in the temporary home")
         print("OK  Personal library and T3 Code discovery in an empty profile")
+        report = json.loads(cli("resume", "--demo", "--json"))
+        check(
+            report["state"] == "verify"
+            and "memory_changed_since_handoff" in report["reasons"]
+            and "next_action" not in report
+            and "integer cents" in report["brief"]
+            and "decimal dollars" not in report["brief"]
+            and len(report["brief"].encode()) == report["used"] <= report["budget"] == 768,
+            "Expected a bounded brief with the corrected decision and no stale proposal",
+        )
+        print("OK  Resume detected a changed decision and withheld the stale action")
 
     config = json.loads(cli("mcp", "--demo", "--print-config", "claude-code"))["mcpServers"][
         "tracecraft-demo"

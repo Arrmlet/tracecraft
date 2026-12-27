@@ -12,7 +12,7 @@ Tracecraft stores project records locally on POSIX, in S3-compatible storage or 
 - **Search** selected Claude Code, Codex, T3 Code, Hermes and OpenClaw sessions privately, see the source and export linked Markdown.
 - **Discuss** a question with people and agents. Resolve a thread into a versioned decision and inspect affected tasks and handoffs.
 - **Record** a chosen coding session with incremental uploads and best-effort redaction.
-- **Recover** a handoff with its Git revision, next action and linked decisions. See when a fact has changed since the handoff.
+- **Resume** work with a short brief that checks the checkout, decisions and task ownership before suggesting an action.
 - **Coordinate** through shared memory, mailboxes and task claims. The [MinIO benchmark](benchmarks/) recorded one winner in each of 1,200 races using conditional creation. Hugging Face claims are best effort.
 
 ## Try 0.5.0 from this checkout
@@ -34,12 +34,17 @@ or uploaded. T3 Code support covers local SQLite history only.
 For a disposable project with synthetic messages use the following commands.
 
 ```sh
+tracecraft resume --demo           # Why is the old checkout instruction unsafe?
 tracecraft workspace --demo --open  # Disposable project on macOS or Linux
 tracecraft demo --interactive
 python -I benchmarks/capture_smoke.py
 ```
 
-In the workspace, open the September session citation and review the suggested decision. Use **Memory → api.units → Check impact** to see which handoff relies on the decision. Stop the demo with Ctrl+C.
+The old client sends dollars. The team has since switched to integer cents. **Resume** flags the changed decision and leaves the old instruction out of the brief. In the workspace, select **Resume** and switch from step `api` to step `search` or task `client` to compare ready and blocked work. Copy a brief to share only the relevant context. Review it before sharing.
+
+For a configured project, run `tracecraft resume` to find work directed to you. Use `tracecraft resume --step api --next-step client --json` to check a specific successor. See [how the checks work](docs/project-memory.md#check-before-resuming).
+
+In the workspace, open the September session citation and review the suggested decision. Use **Memory → api.units → Check impact** to see which handoffs rely on the decision. Stop the demo with Ctrl+C.
 
 In the CLI demo, a synthetic project reopens after 126 days. The API has shipped, the price unit has changed and two clients compete for the next task. The demo uses temporary files. Run `tracecraft demo --json` for the underlying data.
 

@@ -10,6 +10,20 @@ decisions. Open the September citation, review the proposed search decision
 and try **Memory → api.units → Check impact**. Closing the server removes the
 demo data. This mode never reads your profiles or agent history.
 
+## Resume a handoff or assignment
+
+Choose **Resume** in the sidebar. Pick a step or task directed to the current
+agent. The demo has three examples. Step `api` needs verification because its
+currency decision changed. Step `search` has a current proposal. Task `client`
+is waiting for approval of `contract`. Expand the revision or decision to
+inspect the evidence.
+
+**Copy brief** copies only the displayed brief. Review its contents before
+sharing them. Nothing is sent to another agent and the selection stays
+unclaimed. The workspace checks the checkout where the server started.
+Use the [CLI](project-memory.md#check-before-resuming) for an explicit
+successor or recording check and for a different byte budget.
+
 ## Talk to Claude Code and Codex
 
 Install both CLIs on your PATH. From a trusted terminal, confirm that

@@ -14,6 +14,7 @@ python3 -m venv .venv
 python -m pip install ./tracecraft_ai-@VERSION@-py3-none-any.whl
 tracecraft --version
 python -I scripts/verify_install.py
+tracecraft resume --demo
 tracecraft demo
 ```
 
@@ -35,7 +36,10 @@ storage, optional refresh, saved decisions and Markdown export.
 
 ## Explore the shared workspace
 
-Run `tracecraft workspace --demo --open` on macOS or Linux. Follow a citation,
+Run `tracecraft workspace --demo --open` on macOS or Linux. Open **Resume**.
+Compare the outdated checkout handoff with step `search` and task `client`.
+See [the recovery checks](docs/project-memory.md#check-before-resuming).
+Follow a citation,
 reply to the discussion and confirm a suggested decision. The demo project
 is temporary. [The walkthrough](docs/workspace.md) covers private local setup,
 searching previous sessions, Markdown export, agent conversations and the

@@ -170,6 +170,20 @@ def _blocked(store, row):
     return blocked
 
 
+def directed_task(store, task, agent):
+    """Check routing before following a dependency or reading linked decisions."""
+    row = _load(store, _id(task), required=False)
+    _require(
+        row
+        and (
+            row["next_agent"] == agent
+            or (row["status"] == "approved" and agent in (row["assignee"], row["reviewer"]))
+        ),
+        "Task unavailable for this agent.",
+    )
+    return dict(row, blocked_by=_blocked(store, row))
+
+
 def show(store, task):
     row = _load(store, _id(task))
     row["blocked_by"] = _blocked(store, row)
@@ -179,7 +193,7 @@ def show(store, task):
     return row
 
 
-def _task_rows(store):
+def iter_tasks(store):
     """Replay each task from one shared listing, rejecting divergent histories."""
     groups = {}
     for key in store.list_keys("tasks/"):
@@ -194,7 +208,7 @@ def list_tasks(store, agent=None):
     """Optionally restrict to work currently awaiting this agent."""
     return [
         {k: row[k] for k in ("task", "status", "next_agent", "brief")}
-        for row in _task_rows(store)
+        for row in iter_tasks(store)
         if agent is None or row["next_agent"] == agent
     ]
 
@@ -221,7 +235,7 @@ def impact(store, key):
             return report["state"]
         return "unchanged" if pin == digest else "changed"
 
-    rows = {row["task"]: row for row in _task_rows(store)}
+    rows = {row["task"]: row for row in iter_tasks(store)}
     graph = TopologicalSorter({name: row["depends_on"] for name, row in rows.items()})
     affected = {}
     try:

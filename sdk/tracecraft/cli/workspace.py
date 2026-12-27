@@ -35,6 +35,14 @@ def dispatch(store, cfg, data, live=None):
     """Route an explicit set of operations. Never take storage paths or identity from JS."""
     agent = cfg["agent_id"]
     action = data["action"]
+    if action in ("resume_list", "resume"):
+        from tracecraft import resume
+
+        if action == "resume_list":
+            return resume.list_work(store, cfg)
+        return resume.inspect_work(
+            store, cfg, kind=data["kind"], id=data["id"], budget=data.get("budget", 768)
+        )
     if action in ("live_start", "live_status", "live_stop"):
         require(live is not None, "Live discussions are disabled. Launch with --live.")
         if action == "live_start":
@@ -210,9 +218,10 @@ def make_server(store, cfg, port=0, *, live=None, personal=None):
 
 def demo_project(root):
     """Disposable synthetic threads with a local index scoped to this temporary tree."""
+    from tracecraft.demo import AFTER
     from tracecraft.local import Local
     from tracecraft.mirror import upload_part
-    from tracecraft.records import finish
+    from tracecraft.records import finish, remember
 
     cfg = dict(
         agent_id="alex",
@@ -224,7 +233,7 @@ def demo_project(root):
     store = Local(cfg["bucket"], cfg["project"])
     store.ensure_bucket()
 
-    def seed(name, mode, subject, body, evidence, replies, decision=None):
+    def seed(name, mode, subject, body, evidence, replies, decision=None, previous=None):
         row = threads.create(
             store,
             cfg,
@@ -240,7 +249,16 @@ def demo_project(root):
                 store, dict(cfg, agent_id=who), name, body=answer, head=row["head"], evidence=[ref]
             )
         if decision:
-            threads.resolve(store, cfg, name, key=decision[0], value=decision[1], head=row["head"])
+            threads.resolve(
+                store,
+                cfg,
+                name,
+                key=decision[0],
+                value=decision[1],
+                head=row["head"],
+                replace=previous is not None,
+                version=previous,
+            )
 
     seed(
         "retention",
@@ -257,6 +275,19 @@ def demo_project(root):
         ],
         ("archive.retention", "Keep local sessions until the owner removes them."),
     )
+    # Pin a real older decision so Resume can explain why this proposal is stale.
+    remember(store, "codex", "api.units", "Use decimal dollars.", version="original")
+    finish(
+        store,
+        "api",
+        "codex",
+        state="complete",
+        note="The old checkout client sends dollars.",
+        next_agent=cfg["agent_id"],
+        next_action="Keep sending decimal dollars.",
+        memory_keys=["api.units"],
+        revision=AFTER,
+    )
     seed(
         "review-api",
         "review",
@@ -271,6 +302,38 @@ def demo_project(root):
             )
         ],
         ("api.units", "Send integer cents for USD."),
+        previous="original",
+    )
+    finish(
+        store,
+        "search",
+        "hermes",
+        state="complete",
+        note="The local archive is indexed.",
+        next_agent=cfg["agent_id"],
+        next_action="Check that the September search result opens at line 2.",
+        memory_keys=["archive.retention"],
+        revision=AFTER,
+    )
+    tasks.advance(
+        store,
+        cfg,
+        "contract",
+        "assigned",
+        assignee="codex",
+        reviewer="claude",
+        brief="Verify the checkout contract.",
+        depends_on=[],
+    )
+    tasks.advance(
+        store,
+        dict(cfg, agent_id="hermes"),
+        "client",
+        "assigned",
+        assignee=cfg["agent_id"],
+        reviewer="codex",
+        brief="Update the checkout client.",
+        depends_on=["contract"],
     )
     seed(
         "snapshots",
