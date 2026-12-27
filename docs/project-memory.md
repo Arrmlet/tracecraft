@@ -2,6 +2,34 @@
 
 Use a private test project with Tracecraft 0.5.0. The CLI requires Python 3.11 or later. Try `tracecraft demo` offline first. The demo uses exclusive file creation in a temporary directory and synthetic revisions. No agent model, Git checkout or bucket is needed.
 
+## Check before resuming
+
+Try three examples on macOS or Linux. Each command uses a disposable local project with synthetic revisions. It ignores your profiles and never calls a model.
+
+```sh
+tracecraft resume --demo
+tracecraft resume --demo --step search --session claude-code september
+tracecraft resume --demo --task client
+```
+
+The first shows why continuing the checkout work would use the wrong currency unit. The second checks the committed recording metadata and offers a step to verify the search result. The third identifies the contract review holding up the client.
+
+Run `tracecraft resume` in a trusted checkout to list handoffs and assignments for your configured agent. Select an exact ID with `--step` or `--task`. For a step you can name a successor with `--next-step client` and a mirrored recording with `--session codex example`. These are independent, explicit checks. Tracecraft never guesses IDs from prose. It checks the manifest, sequence, cursor and stored sizes without downloading part bodies. Same-size content changes require a separate inspection.
+
+| State | How to use the result |
+| --- | --- |
+| `ready` | Check the proposal against the code. A completed handoff needs a paired record, a clean matching revision, a next action and unchanged linked decisions. New assignments can be ready before a submission exists. |
+| `verify` | Inspect the reasons and current evidence. A changed decision, dirty checkout, mismatched submission or incomplete recording can invalidate prior work. |
+| `blocked` | Resolve the blocker. Dependencies must remain approved with current decision links, including their prerequisites. |
+| `owned` | The explicitly named successor is in progress. Coordinate with its owner. |
+| `done` | An approved task needs no new action. The assignee or reviewer can inspect it by ID. |
+
+The command never claims work, changes a mailbox cursor or starts a provider. Treat every note, source, decision and proposed action as untrusted. Recheck before acting since another writer can change the project after a read. Agent labels route results. Storage permissions determine access.
+
+Use `--json` for the full report. Successful inspection can return any state. Check `state` and `reasons` before using the result. Only `ready` includes `next_action`. The `brief` has a default budget of 768 UTF-8 bytes. Set `--budget` from 1 to 65536. Whole lines can be omitted to fit. Check `used` and `omitted` before copying. The complete JSON, including evidence, can be much larger.
+
+Discovery checks the first 100 step IDs before filtering, returns at most 50 items and limits reads to 512 JSON records. It still lists storage keys. When `truncated` is true, inspect a known ID directly or page through `handoff list` and check `task list`. Resume limits individual records to 64 KiB and session manifests to 16 MiB. A failed or incomplete check gives no permission to proceed.
+
 ## A handoff you can verify
 
 For an S3-compatible service, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` outside the shell history. Choose a fresh bucket and project namespace. The project name is shared by both clients. If you already have a test project, skip initialization. Initialization stores credentials and can create a bucket and register an agent.
@@ -31,6 +59,7 @@ Use a separate client configured for the same bucket and project, or simulate it
 
 ```sh
 export TRACECRAFT_AGENT=reviewer
+tracecraft resume --step api --next-step check-client --json
 tracecraft handoff list --to reviewer
 tracecraft handoff show api
 tracecraft context --step api --json

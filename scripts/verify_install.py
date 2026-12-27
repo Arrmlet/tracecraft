@@ -79,6 +79,19 @@ def verify(home, hosts):
     check(race["winners"] == [race["stored_owner"]], "Expected one matching owner")
     print(f"OK  Tracecraft {VERSION}, offline demo and single claim winner")
 
+    if os.name == "posix":
+        report = json.loads(cli("resume", "--demo", "--json"))
+        check(
+            report["state"] == "verify"
+            and "memory_changed_since_handoff" in report["reasons"]
+            and "next_action" not in report
+            and "integer cents" in report["brief"]
+            and "decimal dollars" not in report["brief"]
+            and len(report["brief"].encode()) == report["used"] <= report["budget"] == 768,
+            "Expected a bounded brief with the corrected decision and no stale proposal",
+        )
+        print("OK  Resume detected a changed decision and withheld the stale action")
+
     config = json.loads(cli("mcp", "--demo", "--print-config", "claude-code"))["mcpServers"][
         "tracecraft-demo"
     ]
