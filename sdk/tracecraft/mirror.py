@@ -81,7 +81,7 @@ def _session_lock(state_file):
         yield
 
 
-def _save_state(path, sess, harness_name, cursor):
+def _save_state(path, sess, harness_name, cursor, source_check=None):
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
         json.dump(
             {
@@ -89,6 +89,7 @@ def _save_state(path, sess, harness_name, cursor):
                 "harness": harness_name,
                 "source_path": str(sess.path),
                 "cursor": cursor,
+                "source_check": source_check,
                 "last_flush_at": now_iso(),
             },
             tmp,
@@ -191,18 +192,75 @@ def source_cursor(meta, harness_name):
     raise click.ClickException("This older compacted session has no recoverable source cursor")
 
 
-def _check_record_boundary(harness, sess, cursor):
-    # v0.2.5 could commit half a token. Redacting just the suffix cannot protect
-    # the reassembled line. Use the pinned stream for hooks that already opened it.
+def _source_check(stream, cursor):
+    # Keep file identity and samples private. On a normal append the cost is
+    # bounded even for large histories. A replaced file needs a full comparison.
+    info = os.fstat(stream.fileno())
+    stream.seek(0)
+    start = stream.read(min(cursor, 4096))
+    stream.seek(max(0, cursor - 65536))
+    tail = stream.read(min(cursor, 65536))
+    if stream.tell() != cursor or not tail.endswith(b"\n"):
+        # A v0.2.5 cursor may split a token. Never redact only its suffix.
+        raise click.ClickException(
+            "Cannot resume at a partial JSONL record. Mirror the complete source from "
+            "the beginning in a new project using --session-id and --allow-new-destination."
+        )
+    return _digest(
+        [
+            info.st_dev,
+            info.st_ino,
+            getattr(info, "st_birthtime", None),
+            hashlib.sha256(start + tail).hexdigest(),
+        ]
+    )
+
+
+def _verify_prefix(stream, cursor, store, meta, keys):
+    # With no matching local checkpoint, compare the committed stream once.
+    # Normalize both sides for redacted, raw and compacted mixed-mode recordings.
+    stream.seek(0)
+    error = "Session source changed before the committed cursor. Use a fresh destination."
+    for line in _lines(store, meta, keys):
+        raw = stream.readline(cursor - stream.tell())
+        if not raw.endswith(b"\n") or redact(raw[:-1])[0] != redact(line)[0]:
+            raise click.ClickException(error)
+    if stream.tell() != cursor:
+        raise click.ClickException(error)
+
+
+def _file_delta(harness, sess, cursor, size, path, store, meta, keys):
+    # Use the same open file for the prefix check and delta. Recording hooks
+    # have their own pinned reader with additional scope and size restrictions.
     pinned = getattr(harness, "stream", None)
     source = contextlib.nullcontext(pinned) if pinned is not None else sess.path.open("rb")
     with source as stream:
-        stream.seek(cursor - 1)
-        if stream.read(1) != b"\n":
-            raise click.ClickException(
-                "Cannot resume at a partial JSONL record. Mirror the complete source from "
-                "the beginning in a new project using --session-id and --allow-new-destination."
-            )
+        check = None
+        if cursor:
+            check = _source_check(stream, cursor)
+            try:
+                saved = json.loads(path.read_bytes())
+            except (OSError, ValueError, RecursionError):
+                saved = None
+            if not isinstance(saved, dict) or (saved.get("cursor"), saved.get("source_check")) != (
+                cursor,
+                check,
+            ):
+                _verify_prefix(stream, cursor, store, meta, keys)
+                _save_state(path, sess, meta["harness"], cursor, check)
+        if size == cursor:
+            return b"", cursor, check
+        if pinned is not None:
+            chunk, _ = harness.read_new(sess, cursor)
+        else:
+            stream.seek(cursor)
+            chunk = stream.read(size - cursor)
+        complete = chunk.rfind(b"\n") + 1
+        if complete != len(chunk):
+            click.echo("waiting for newline on unfinished JSONL record")
+            chunk = chunk[:complete]
+        next_cursor = cursor + complete
+        return chunk, next_cursor, _source_check(stream, next_cursor) if complete else check
 
 
 def upload_part(store, prefix, seq, body):
@@ -271,7 +329,13 @@ def mirror_once(
                 or existing.get("harness") != harness_name
             ):
                 raise click.ClickException("Session source differs from the existing recording")
-            committed_parts(existing, prefix, listed)
+            if (
+                harness_name == "claude-code"
+                and existing.get("cwd") is not None
+                and existing["cwd"] != str(sess.cwd)
+            ):
+                raise click.ClickException("Existing recording belongs to another project")
+            keys = committed_parts(existing, prefix, listed)
             cursor = source_cursor(existing, harness_name)
         else:
             if listed:
@@ -280,26 +344,28 @@ def mirror_once(
                 raise click.ClickException(confirm)
             cursor = 0
             existing = {}
+            keys = []
 
         size = harness.size(sess)
         if size < cursor:
             raise click.ClickException("Session source shrank below the committed cursor")
-        if cursor and harness_name != "hermes":
-            _check_record_boundary(harness, sess, cursor)
-        if existing and not path.exists():
+        check = None
+        if harness_name != "hermes":
+            chunk, next_cursor, check = _file_delta(
+                harness, sess, cursor, size, path, store, existing, keys
+            )
+        elif existing and not path.exists():
             _save_state(path, sess, harness_name, cursor)
         if size == cursor:
             click.echo(f"nothing new: session={sess.session_id} cursor={cursor:,}")
             return False
 
-        chunk, next_cursor = harness.read_new(sess, cursor)
-        if harness_name != "hermes":
-            # A partial record can straddle a flush and evade token redaction.
-            complete = chunk.rfind(b"\n") + 1
-            if complete != len(chunk):
-                click.echo("waiting for newline on unfinished JSONL record")
-                chunk = chunk[:complete]
-                next_cursor = cursor + complete
+        if harness_name == "hermes":
+            chunk, next_cursor = harness.read_new(sess, cursor)
+            if not chunk:
+                # A higher row ID was visible just before the read. The adapter
+                # returns an empty delta on SQLite errors. Let --follow retry.
+                return None
         if len(chunk) < min_bytes or not chunk:
             click.echo(f"no upload: session={sess.session_id} ready={len(chunk):,}B")
             return False
@@ -331,7 +397,7 @@ def mirror_once(
             "parts": [*existing.get("parts", []), part],
         }
         store.put_json(prefix + "meta.json", meta)
-        _save_state(path, sess, harness_name, next_cursor)
+        _save_state(path, sess, harness_name, next_cursor, check)
         click.echo(
             f"uploaded part-{seq:05d}-{part['uuid']}  source={len(chunk):,}B  "
             f"upload={len(body):,}B  redactions={counts or 'none'}"

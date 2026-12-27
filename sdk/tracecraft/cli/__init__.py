@@ -1,5 +1,7 @@
 """Tracecraft CLI — coordination layer for multi-agent AI systems."""
 
+import sys
+
 import click
 
 from tracecraft import __version__
@@ -15,6 +17,7 @@ from tracecraft.cli.messages import send, inbox
 from tracecraft.cli.task import task
 from tracecraft.cli.thread import thread as thread_command
 from tracecraft.cli.workspace import workspace as workspace_command
+from tracecraft.cli.start import start
 from tracecraft.cli.library import library as library_command
 from tracecraft.cli.steps import claim, complete, step_status, wait_for
 from tracecraft.cli.artifacts import artifact
@@ -31,17 +34,37 @@ BANNER = """
 
 
 @click.group(invoke_without_command=True)
+@click.option(
+    "--personal", is_flag=True, help="Use the private local library with library or memory."
+)
+@click.option(
+    "--directory",
+    type=click.Path(file_okay=False, path_type=str),
+    help="Parent directory for --personal. Defaults to ~/.tracecraft.",
+)
 @click.version_option(version=__version__)
 @click.pass_context
-def cli(ctx):
+def cli(ctx, personal=False, directory=None):
     """Search conversations, share project memory and coordinate agents."""
+    if directory and not personal:
+        raise click.UsageError("Use --directory with --personal or after start.")
+    if personal:
+        if ctx.invoked_subcommand not in ("library", "memory"):
+            raise click.UsageError("Use --personal with library or memory.")
+        from tracecraft.personal import personal_config
+
+        ctx.meta["tracecraft.personal"] = personal_config(directory)
     if ctx.invoked_subcommand is None:
+        if sys.stdout.isatty() and sys.stdin.isatty():
+            ctx.invoke(start)
+            return
         click.echo(BANNER)
         click.echo(
             "  \033[36mSearch conversations, share project memory and coordinate agents.\033[0m"
         )
         click.echo()
         click.echo("  \033[1mCommands:\033[0m")
+        click.echo("    start          Import selected conversations and search locally")
         click.echo("    init           Configure local/S3/HF backend + project + agent")
         click.echo(
             "    session        Inspect and record sessions (local/mirror/list/show/replay/compact/stop)"
@@ -74,6 +97,7 @@ def cli(ctx):
 
 
 cli.add_command(init_cmd, "init")
+cli.add_command(start)
 cli.add_command(demo)
 cli.add_command(mcp)
 cli.add_command(context)

@@ -972,3 +972,105 @@ def test_append_with_mismatched_project_never_uploads(cli_env):
     res = runner.invoke(cli, args)
     assert res.exit_code == 1 and "another project" in res.output
     assert _bucket_keys() == before
+
+
+@pytest.mark.parametrize("keep_checkpoint", [True, False])
+def test_replaced_rollout_does_not_splice_a_different_session(cli_env, keep_checkpoint):
+    runner, *_ = cli_env
+    path = Path.home() / ".codex/sessions/2026/12/12/rollout-2026-12-12T01-01-01-chat.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'{"role":"user","content":"first"}\n')
+    cmd = ["session", "mirror", "--harness", "codex", "--session-id", "chat"]
+    assert runner.invoke(cli, cmd).exit_code == 0
+    before = _bucket_keys()
+    if not keep_checkpoint:
+        next(session_mod.STATE_DIR.glob("*.json")).unlink()
+    path.rename(path.with_suffix(".old"))
+    path.write_bytes(b'{"role":"user","content":"other"}\n{"role":"user","content":"recent"}\n')
+    result = runner.invoke(cli, cmd)
+    assert result.exit_code == 1 and "source changed" in result.output
+    assert _bucket_keys() == before
+    replay = runner.invoke(cli, ["session", "replay", "chat"])
+    assert replay.exit_code == 0 and "first" in replay.output and "recent" not in replay.output
+
+
+def test_resume_rejects_same_encoded_directory_even_without_new_cwd(cli_env):
+    runner, cwd, _, sid = cli_env
+    project, other = cwd / "work.A", cwd / "work-A"
+    assert _encode_cwd(project) == _encode_cwd(other)
+    source = cwd.parent / "dot-claude" / "projects" / _encode_cwd(project) / f"{sid}.jsonl"
+    source.parent.mkdir()
+    source.write_text(json.dumps({"cwd": str(project), "content": "first"}) + "\n")
+    cmd = ["session", "mirror", "--session-id", sid, "--cwd"]
+    assert runner.invoke(cli, [*cmd, str(project)]).exit_code == 0
+    before = _get_meta(sid)
+    with source.open("a") as stream:
+        stream.write('{"content":"no directory hint"}\n')
+    result = runner.invoke(cli, [*cmd, str(other)])
+    assert result.exit_code == 1 and "another project" in result.output
+    assert _get_meta(sid) == before
+
+
+def test_checkpoint_recovery_normalizes_mixed_redaction_then_appends_locally(cli_env, monkeypatch):
+    runner, cwd, source, sid = cli_env
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    token = "AKIAIOSFODNN7EXAMPLE"
+    for args in ([], ["--no-redact"]):
+        with source.open("a") as stream:
+            stream.write(json.dumps({"content": token}) + "\n")
+        assert runner.invoke(cli, [*cmd, *args]).exit_code == 0
+    assert runner.invoke(cli, ["session", "compact", sid]).exit_code == 0
+    state = next(session_mod.STATE_DIR.glob("*.json"))
+    assert token not in state.read_text() and "source_check" not in _get_meta(sid)
+    state.write_text("{}")  # old checkpoint, no continuity check
+    with source.open("a") as stream:
+        stream.write('{"content":"after recovery"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    assert json.loads(state.read_text())["source_check"]
+    # Normal appends should not need historical part downloads.
+    from tracecraft.s3 import S3
+
+    monkeypatch.setattr(S3, "get_file", lambda *_: pytest.fail("Unexpected old part download"))
+    with source.open("a") as stream:
+        stream.write('{"content":"normal append"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    assert _get_meta(sid)["total_source_bytes"] == source.stat().st_size
+
+
+def test_hermes_follow_retries_empty_read_at_same_row_id(cli_env, monkeypatch):
+    import sqlite3
+
+    from tracecraft.harness.hermes import HermesHarness
+
+    runner, *_ = cli_env
+    path = Path.home() / ".hermes/state.db"
+    path.parent.mkdir()
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT);
+        INSERT INTO sessions VALUES ('one',0);
+        INSERT INTO messages VALUES (1,'one','user','retried');
+    """)
+    db.close()
+    original = HermesHarness.read_new
+    attempts = []
+    sleeps = iter([None, None])
+
+    def read(self, sess, cursor):
+        attempts.append(cursor)
+        if len(attempts) == 1:
+            return b"", cursor
+        return original(self, sess, cursor)
+
+    def wait(_):
+        if next(sleeps, False) is False:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(HermesHarness, "read_new", read)
+    monkeypatch.setattr(session_mod.time, "sleep", wait)
+    cmd = ["session", "mirror", "--harness", "hermes", "--session-id", "one"]
+    result = runner.invoke(cli, [*cmd, "--follow"])
+    assert result.exit_code == 0 and attempts == [0, 0]
+    replay = runner.invoke(cli, ["session", "replay", "one"])
+    assert replay.exit_code == 0 and replay.output.count("retried") == 1

@@ -67,6 +67,8 @@ tracecraft session mirror --harness codex --session-id SESSION_ID --dry-run
 tracecraft session mirror --harness codex --session-id SESSION_ID --allow-new-destination
 ```
 
+File-backed sessions must be append-only. Tracecraft stores a local check of the file identity and samples from the beginning and end of the committed prefix. A missing or mismatched checkpoint can require a one-time download of all committed parts to compare them with the local source after redaction. If the contents disagree or the Claude Code project changed, choose a fresh private destination. Changes confined to the middle of a large file can escape sampling. Avoid editing a transcript in place.
+
 If a legacy recording ends inside a JSONL line, Tracecraft refuses to append. Joining two separately filtered fragments could expose a credential. Keep the original transcript, choose a fresh private project, then use the commands above to record it from the beginning. The old recording stays unchanged.
 
 A checkpoint is a local convenience. Deleting it removes that destination reminder. A fresh machine cannot know where a transcript was previously mirrored. When a recording already exists in storage, Tracecraft checks its identity and source path, and derives the cursor from the manifest to avoid repeating earlier records. An old compacted Hermes recording may have no recoverable row ID. In that case, retain it as an archive and choose a separate destination for a fresh copy.
