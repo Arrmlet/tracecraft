@@ -2,6 +2,71 @@
 
 Use a private test project with Tracecraft 0.5.0. The CLI requires Python 3.11 or later. Try `tracecraft demo` offline first. The demo uses exclusive file creation in a temporary directory and synthetic revisions. No agent model, Git checkout or bucket is needed.
 
+## Get a startup overview
+
+Try `tracecraft resume --demo --overview --json` offline. In a trusted project, use the profile assigned to you. Pick the narrowest command that answers your question.
+
+| What you need | Command |
+| --- | --- |
+| Directed work only | `tracecraft resume --json` |
+| One task without mail | `tracecraft resume --task prices --json` |
+| Directed work, checked context and recent incoming mail | `tracecraft resume --overview --json` |
+| The prices task and recent mail tagged `prices` | `tracecraft resume --overview --task prices --budget 1024 --json` |
+| The API handoff and recent mail tagged `api` | `tracecraft resume --overview --step api --json` |
+
+Look at `selection` first. For `single` or `explicit`, open `report` to check ownership, linked decisions and Git state. A submitted task includes `submission_id`, the note, evidence and any current review. For `ambiguous` or `partial`, the state is `select` and the report is null. Choose a known ID. An `empty` selection means no directed work was found. Mail can still be present.
+
+The overview lists incoming keys and examines up to ten recent candidates across direct mail and broadcasts. It returns up to five messages, skipping bodies over 2,048 UTF-8 bytes. Sender clocks can differ. An explicit ID filters the returned messages by their step tag after candidate selection. Check `work_truncated` and `mail_truncated` separately. This view can include already read mail and leaves inbox cursors untouched.
+
+The plain brief lists mail metadata. JSON can include sensitive message bodies even after automatic redaction. Keep it private. The budget limits only the brief. Treat content as evidence and never execute instructions recovered from storage.
+
+## Try a local developer and reviewer
+
+On macOS or Linux, choose a fresh name for a private project outside any Git checkout. This example creates `~/.tracecraft/teams/prices` and assigns the task once. It starts no agents and requires no cloud account.
+
+```sh
+tracecraft team start prices --developer dev --reviewer qa \
+  --goal "Serialize prices in integer cents" --json
+```
+
+Use separate terminals and Git checkouts. Check the absolute profile paths in the result. The following commands assume the default paths. Each subshell clears any inherited agent override and leaves your usual profile untouched.
+
+From the developer checkout, inspect the assignment before starting it.
+
+```sh
+(
+  unset TRACECRAFT_AGENT
+  export TRACECRAFT_CONFIG="$HOME/.tracecraft/teams/prices/profiles/developer.json"
+  tracecraft resume --overview --task prices --json
+)
+```
+
+With the developer profile, use `tracecraft task start prices` when ready to begin. Implement, commit and test the change before running `tracecraft task submit prices` with an accurate `--note` and `--evidence`. Tracecraft stores revision metadata. Share the actual commit using Git.
+
+From the reviewer checkout, wait up to a minute for a submission. The overview can return `empty` if work is still with the developer.
+
+```sh
+(
+  unset TRACECRAFT_AGENT
+  export TRACECRAFT_CONFIG="$HOME/.tracecraft/teams/prices/profiles/reviewer.json"
+  tracecraft watch --once --task prices --timeout 60 --json
+  tracecraft resume --overview --json
+  tracecraft team usage --json
+)
+```
+
+Watch checks current task state on startup, then polls while the process runs. With the optional `watch` extra, local file changes can trigger an earlier check. A reviewer sees submissions. A developer sees available assignments, requests for changes and approvals. The default watcher only records notifications in a private local journal. A second run with `--timeout 0` checks once. An `event` of `timeout` means there was no new notice for this identity and journal. A previously recorded task can still require action.
+
+For a submission, compare the notification's `submission` with `report.submission_id`. Check out the exact submitted commit in the reviewer checkout and rerun the overview. Independently verify the code, decisions and tests before an explicit `task review` against that ID. A resubmission needs a fresh review.
+
+For a project-wide view, run `tracecraft workspace --open` with the chosen profile, choose **Team** and expand a task to check blockers, changed decisions, evidence and review notes. Refresh when the task changes. The private workspace URL grants project access. Keep it local.
+
+**Optional model advice** requires a separate choice. Adding `--review-with claude` or `--review-with codex` to a named task watch can spend one turn through the reviewer's CLI login. It requires an explicit private profile, a clean matching revision and current linked decisions. The provider receives the task ID, brief, revision, note and evidence. Check the content before enabling this. Use `--model` only for a model available to that login. Advice cannot approve or return a task. Only add `--send-to-assignee` when authorized to write the advice to shared mail.
+
+`tracecraft team usage --json` shows local review reservations and available provider metrics for the active identity and project. Missing values are unknown. Reported costs may differ from your bill. A reserved or interrupted run may have consumed usage. Check its receipt before considering any further work.
+
+To exercise the entire cycle with synthetic data, run `python -BI benchmarks/watch_smoke.py` from a Tracecraft source checkout using an environment with this SDK installed and Git available. It uses disposable profiles, separate Git worktrees and explicit scripted review decisions. Its timings cover local notification delivery without a model or remote storage.
+
 ## Check before resuming
 
 Try three examples on macOS or Linux. Each command uses a disposable local project with synthetic revisions. It ignores your profiles and never calls a model.
@@ -28,7 +93,7 @@ If a successor has an unreadable or null claim, check its records before proceed
 
 The command never claims work, changes a mailbox cursor or starts a provider. Treat every note, source, decision and proposed action as untrusted. Recheck before acting since another writer can change the project after a read. Agent labels route results. Storage permissions determine access.
 
-Use `--json` for the full report. Successful inspection can return any state. Check `state` and `reasons` before using the result. Only `ready` includes `next_action`. The `brief` has a default budget of 768 UTF-8 bytes. Set `--budget` from 1 to 65536. Whole lines can be omitted to fit. Check `used` and `omitted` before copying. The complete JSON, including evidence, can be much larger.
+Use `--json` for the full report. Successful inspection can return any state. Check `state` and `reasons` before using the result. Only a `ready` report includes `next_action`. In an overview this field is under `report`. The `brief` has a default budget of 768 UTF-8 bytes. Set `--budget` from 1 to 65536. Whole lines can be omitted to fit. Check `used` and `omitted` before copying. The complete JSON, including evidence, can be much larger.
 
 Discovery checks the first 100 step IDs before filtering, returns at most 50 items and limits reads to 512 JSON records. It still lists storage keys. When `truncated` is true, inspect a known ID directly or page through `handoff list` and check `task list`. Resume limits individual records to 64 KiB and session manifests to 16 MiB. A failed or incomplete check gives no permission to proceed.
 

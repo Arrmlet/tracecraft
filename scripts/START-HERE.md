@@ -15,6 +15,7 @@ python -m pip install ./tracecraft_ai-@VERSION@-py3-none-any.whl
 tracecraft --version
 python -I scripts/verify_install.py
 tracecraft resume --demo
+tracecraft resume --demo --overview --json
 tracecraft demo
 ```
 
@@ -25,10 +26,21 @@ Run `tracecraft demo --interactive` to walk through each step.
 S3 and MCP support are included. Only Hugging Face storage needs the optional
 `python -m pip install './tracecraft_ai-@VERSION@-py3-none-any.whl[huggingface]'`.
 
+## Try a developer and reviewer
+
+With Git installed, run `python -I benchmarks/watch_smoke.py`. It creates
+disposable worktrees, requests a correction and verifies the second submission.
+The script never contacts a provider. For your own project see
+[team setup and notifications](docs/tasks.md#start-a-local-team).
+For earlier local wake-ups install
+`python -m pip install './tracecraft_ai-@VERSION@-py3-none-any.whl[watch]'`.
+The default install uses timed checks.
+
 ## Explore the shared workspace
 
 Run `tracecraft workspace --demo --open` on macOS or Linux. Open **Resume**.
 Compare the outdated checkout handoff with step `search` and task `client`.
+Open **Team** and expand `client` to see the unmet dependency.
 See [the recovery checks](docs/project-memory.md#check-before-resuming).
 Follow a citation,
 reply to the discussion and confirm a suggested decision. The demo project
