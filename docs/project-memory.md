@@ -1,6 +1,6 @@
 # Resume work in a second agent
 
-Use a private test project with Tracecraft 0.5.0. The CLI requires Python 3.11 or later. Try `tracecraft demo` offline first. The demo uses exclusive file creation in a temporary directory and synthetic revisions. No agent model, Git checkout or bucket is needed.
+Use a private test project with the CLI installed from this checkout. The CLI requires Python 3.11 or later. Try `tracecraft demo` offline first. The demo uses exclusive file creation in a temporary directory and synthetic revisions. No agent model, Git checkout or bucket is needed.
 
 ## A handoff you can verify
 
@@ -60,4 +60,4 @@ A second client racing for `check-client` on a backend supporting conditional cr
 
 Keep private notes, credentials and raw transcripts out of shared decisions. Session redaction does not sanitize memory, handoffs, source labels or messages. Git metadata is included automatically when available. `--changed-files-from-git` additionally stores tracked paths changed against HEAD. A handoff does not transfer an uncommitted working tree.
 
-Ordinary CLI calls prefer an explicit absolute `TRACECRAFT_CONFIG` path, then a working-directory `.tracecraft.json`, then `~/.tracecraft/config.json`. A configured explicit path is binding, including during initialization. Within a checkout, initialization verifies that Git ignores the destination and refuses tracked config files. Check a repository-local configuration before trusting it. `TRACECRAFT_AGENT` changes the writer label. Use storage permissions for authorization. See [plugins](plugins.md), the [read-only MCP server](mcp.md) and [optional recording](hooks.md).
+Ordinary CLI calls prefer an explicit absolute `TRACECRAFT_CONFIG` path, then a working-directory `.tracecraft.json`, then `~/.tracecraft/config.json`. A configured explicit path is binding, including during initialization. Within a checkout, initialization verifies that Git ignores the destination and refuses tracked config files. Check a repository-local configuration before trusting it. `TRACECRAFT_AGENT` changes the writer label. Use storage permissions for authorization.
