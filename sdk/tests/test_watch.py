@@ -176,13 +176,13 @@ def test_notify_and_review_are_separate_and_race_safe(project, monkeypatch):
 
     def compete(_):
         barrier.wait(5)
-        return run(store, cfg, provider="claude", model=MODEL, share=True)
+        return run(store, cfg, provider="claude", submission=submission, model=MODEL, share=True)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         events = list(pool.map(compete, range(4)))
     assert sorted(e["outcome"] for e in events) == ["already_reserved"] * 3 + ["complete"]
     assert calls == [("claude", submission, MODEL)]
-    assert run(store, cfg, provider="codex")["outcome"] == "already_reserved"
+    assert run(store, cfg, provider="codex", submission=submission)["outcome"] == "already_reserved"
     assert len(calls) == 1
     assert tasks.show(store, "work")["status"] == "submitted"
     keys = store.list_keys("messages/dev/")
@@ -204,7 +204,7 @@ def test_waiting_developer_receives_only_current_direct_advisory(project, monkey
     monkeypatch.setattr(live, "review_submission", advice)
 
     def arrive(*args):
-        assert run(store, cfg, provider="claude", share=True)["sent"]
+        assert run(store, cfg, provider="claude", submission=submission, share=True)["sent"]
         return "interval"
 
     monkeypatch.setattr(watch, "_wait", arrive)
@@ -221,14 +221,14 @@ def test_waiting_developer_receives_only_current_direct_advisory(project, monkey
     key = store.list_keys("messages/dev/")[0]
     store.put_json(key, dict(store.get_json(key), advisory_for=second, **{"from": "other"}))
     assert run(store, dev)["event"] == "timeout"
-    assert run(store, cfg, provider="claude", share=True)["sent"]
+    assert run(store, cfg, provider="claude", submission=second, share=True)["sent"]
     assert run(store, dev, task=None)["submission"] == second
 
 
 @pytest.mark.parametrize("drift", ["dirty", "decision", "private-hf"])
 def test_drift_blocks_review_before_reserving(project, monkeypatch, drift):
     store, cfg = project
-    submit(store)
+    submission = submit(store)
     if drift == "dirty":
         Path("untracked").touch()
     elif drift == "decision":
@@ -238,7 +238,7 @@ def test_drift_blocks_review_before_reserving(project, monkeypatch, drift):
         monkeypatch.setattr(store, "bucket_privacy", lambda: False, raising=False)
     monkeypatch.setattr(live, "review_submission", lambda *a: pytest.fail("Provider launched"))
     with pytest.raises(click.ClickException):
-        run(store, cfg, provider="claude")
+        run(store, cfg, provider="claude", submission=submission)
     assert watch.review_usage(cfg)["count"] == 0
 
 
@@ -252,7 +252,7 @@ def test_recheck_after_provider_withholds_stale_advice(project, monkeypatch):
 
     monkeypatch.setattr(live, "review_submission", race)
     with pytest.raises(click.ClickException, match="withheld"):
-        run(store, cfg, provider="claude", share=True)
+        run(store, cfg, provider="claude", submission=sub, share=True)
     assert not store.list_keys("messages/")
     stats = watch.review_usage(cfg)
     assert stats["runs"][0]["outcome"] == "failed"
@@ -262,34 +262,89 @@ def test_recheck_after_provider_withholds_stale_advice(project, monkeypatch):
 @pytest.mark.parametrize("error", [live.ProviderError("Unavailable"), KeyboardInterrupt()])
 def test_incomplete_attempt_cannot_repeat_after_restart(project, monkeypatch, error):
     store, cfg = project
-    submit(store)
+    submission = submit(store)
 
     def fail(*args):
         raise error
 
     monkeypatch.setattr(live, "review_submission", fail)
     with pytest.raises(type(error)):
-        run(store, cfg, provider="claude")
+        run(store, cfg, provider="claude", submission=submission)
     monkeypatch.setattr(live, "review_submission", lambda *a: pytest.fail("Duplicate launch"))
-    assert run(store, cfg, provider="claude")["outcome"] == "already_reserved"
+    assert (
+        run(store, cfg, provider="claude", submission=submission)["outcome"] == "already_reserved"
+    )
     assert watch.review_usage(cfg)["completed"] == 0
     assert not store.list_keys("messages/")
 
 
 def test_read_only_default_and_advisory_cli(project, monkeypatch):
     store, cfg = project
-    submit(store)
+    submission = submit(store)
     runner = CliRunner()
     monkeypatch.setattr(live, "review_submission", advice)
     common = ["watch", "--once", "--task", "work", "--json", "--timeout", "0"]
     event = json.loads(runner.invoke(cli, common).output)
     assert event["outcome"] == "notified" and "advice" not in event
     assert watch.review_usage(cfg)["count"] == 0
-    result = runner.invoke(cli, [*common, "--review-with", "claude", "--model", MODEL])
+    result = runner.invoke(
+        cli, [*common, "--review-with", "claude", "--submission", submission, "--model", MODEL]
+    )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["advice"] == ADVICE
     assert not store.list_keys("messages/")
     assert json.loads(runner.invoke(cli, ["team", "usage", "--json"]).output)["completed"] == 1
+
+
+def test_review_requires_the_exact_inspected_submission(project, monkeypatch):
+    store, cfg = project
+    first = submit(store)
+    inspected = tasks.show(store, "work")["submission"]
+    monkeypatch.setattr(watch, "_wait", lambda *_: pytest.fail("Waited for future submission"))
+    monkeypatch.setattr(watch, "_reserve", lambda *_: pytest.fail("Reserved without consent"))
+    monkeypatch.setattr(live, "review_submission", lambda *_: pytest.fail("Provider launched"))
+    runner = CliRunner()
+    command = ["watch", "--task", "work", "--review-with", "codex"]
+    for extra in ([], ["--submission", first[:12]]):
+        result = runner.invoke(cli, [*command, *extra])
+        assert result.exit_code and "--submission" in result.output
+    with pytest.raises(click.ClickException, match="submission"):
+        run(store, cfg, provider="codex")
+    tasks.advance(store, cfg, "work", "changes_requested", submission=first, note="More evidence")
+    pinned = [*command, "--submission", first]
+    result = runner.invoke(cli, pinned)
+    assert result.exit_code and "withheld" in result.output
+    updated = tasks.advance(
+        store,
+        dict(agent_id="dev"),
+        "work",
+        "submitted",
+        note="Done",
+        evidence="New private evidence",
+    )["submission"]
+    assert updated["revision"] == inspected["revision"] and updated["id"] != first
+    result = runner.invoke(cli, pinned)
+    assert result.exit_code and "withheld" in result.output
+    assert watch.review_usage(cfg)["count"] == 0
+
+
+def test_resubmission_during_reservation_blocks_launch(project, monkeypatch):
+    store, cfg = project
+    first = submit(store)
+    reserve = watch._reserve
+
+    def race(*args):
+        assert reserve(*args)
+        tasks.advance(store, cfg, "work", "changes_requested", submission=first, note="Add tests")
+        assert submit(store) != first
+        return True
+
+    monkeypatch.setattr(watch, "_reserve", race)
+    monkeypatch.setattr(live, "review_submission", lambda *_: pytest.fail("Provider launched"))
+    with pytest.raises(click.ClickException, match="withheld"):
+        run(store, cfg, provider="claude", submission=first, share=True)
+    assert watch.review_usage(cfg)["count"] == 0
+    assert not store.list_keys("messages/")
 
 
 @pytest.mark.parametrize(
@@ -299,14 +354,17 @@ def test_read_only_default_and_advisory_cli(project, monkeypatch):
         ["--timeout", "inf"],
         ["--model", "opus"],
         ["--send-to-assignee"],
+        ["--submission", "0" * 64],
         ["--review-with", "claude"],
         ["--review-with", "claude", "--task", "work", "--model=--plugin-dir"],
         ["--review-with", "claude", "--task", "work", "--model", "bad\nname"],
     ],
 )
 def test_invalid_arguments_cannot_launch(project, monkeypatch, args):
-    submit(project[0])
+    submission = submit(project[0])
     monkeypatch.setattr(live, "review_submission", lambda *a: pytest.fail("Unexpected launch"))
+    if "--review-with" in args:
+        args = [*args, "--submission", submission]
     result = CliRunner().invoke(cli, ["watch", "--timeout", "0", *args])
     assert result.exit_code != 0
 
@@ -316,7 +374,7 @@ def test_live_needs_explicit_private_profile_and_own_identity(project, monkeypat
     monkeypatch.setattr(
         "tracecraft.cli.watch.store_from_config", lambda cfg: pytest.fail("Unexpected connection")
     )
-    submit(project[0])
+    submission = submit(project[0])
     profile = Path(os.environ["TRACECRAFT_CONFIG"])
     if change == "override":
         monkeypatch.setenv("TRACECRAFT_AGENT", "another")
@@ -327,7 +385,18 @@ def test_live_needs_explicit_private_profile_and_own_identity(project, monkeypat
         Path(".tracecraft.json").write_bytes(profile.read_bytes())
     monkeypatch.setattr(live, "review_submission", lambda *a: pytest.fail("Unexpected launch"))
     result = CliRunner().invoke(
-        cli, ["watch", "--timeout", "0", "--task", "work", "--review-with", "claude"]
+        cli,
+        [
+            "watch",
+            "--timeout",
+            "0",
+            "--task",
+            "work",
+            "--review-with",
+            "claude",
+            "--submission",
+            submission,
+        ],
     )
     assert result.exit_code != 0 and "profile" in result.output
 
@@ -335,7 +404,7 @@ def test_live_needs_explicit_private_profile_and_own_identity(project, monkeypat
 @pytest.mark.parametrize("provider", ["codex", "claude"])
 def test_live_command_restricted_and_reports_only_known_usage(project, monkeypatch, provider):
     store, cfg = project
-    submit(store)
+    submission = submit(store)
     monkeypatch.setattr(live, "_executable", lambda p: "/fake/bin/" + p)
     monkeypatch.setattr(live, "_auth", lambda *a: None)
     monkeypatch.setenv("HF_TOKEN", "secret")
@@ -368,7 +437,13 @@ def test_live_command_restricted_and_reports_only_known_usage(project, monkeypat
         return 0, b'{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":3}}', b""
 
     monkeypatch.setattr(live, "_run", stub)
-    result = run(store, cfg, provider=provider, model=MODEL if provider == "claude" else None)
+    result = run(
+        store,
+        cfg,
+        provider=provider,
+        submission=submission,
+        model=MODEL if provider == "claude" else None,
+    )
     assert result["usage"]["input_tokens"] == 1 and result["usage"]["output_tokens"] == 3
     assert ("reported_usd" in result["usage"]) == (provider == "claude")
     assert "hidden" not in json.dumps(result)
@@ -376,23 +451,25 @@ def test_live_command_restricted_and_reports_only_known_usage(project, monkeypat
 
 def test_equivalent_profile_spellings_cannot_launch_twice(project, monkeypatch):
     store, cfg = project
-    submit(store)
+    submission = submit(store)
     monkeypatch.setattr(live, "review_submission", advice)
-    assert run(store, cfg, provider="claude")["outcome"] == "complete"
+    assert run(store, cfg, provider="claude", submission=submission)["outcome"] == "complete"
     alias = dict(cfg, bucket=cfg["bucket"] + "/", endpoint="unused")
-    assert run(store, alias, provider="codex")["outcome"] == "already_reserved"
+    assert (
+        run(store, alias, provider="codex", submission=submission)["outcome"] == "already_reserved"
+    )
     assert watch.review_usage(alias)["count"] == 1
 
 
 def test_missing_cli_before_launch_allows_corrected_retry(project, monkeypatch):
     store, cfg = project
-    submit(store)
+    submission = submit(store)
     monkeypatch.setattr(live.shutil, "which", lambda *_: None)
     with pytest.raises(live.PreflightError):
-        run(store, cfg, provider="claude")
+        run(store, cfg, provider="claude", submission=submission)
     assert watch.review_usage(cfg)["count"] == 0
     monkeypatch.setattr(live, "review_submission", advice)
-    assert run(store, cfg, provider="claude")["outcome"] == "complete"
+    assert run(store, cfg, provider="claude", submission=submission)["outcome"] == "complete"
 
 
 def test_advisory_cannot_broadcast_through_a_reserved_identity(project, monkeypatch):
@@ -409,10 +486,17 @@ def test_advisory_cannot_broadcast_through_a_reserved_identity(project, monkeypa
     )
     fake = dict(agent_id="_broadcast")
     tasks.advance(store, fake, "unsafe", "in_progress")
-    tasks.advance(store, fake, "unsafe", "submitted", note="Done", evidence="Passed")
+    row = tasks.advance(store, fake, "unsafe", "submitted", note="Done", evidence="Passed")
     monkeypatch.setattr(live, "review_submission", lambda *_: pytest.fail("Provider launched"))
     with pytest.raises(click.ClickException, match="Reserved"):
-        run(store, cfg, task="unsafe", provider="claude", share=True)
+        run(
+            store,
+            cfg,
+            task="unsafe",
+            provider="claude",
+            submission=row["submission"]["id"],
+            share=True,
+        )
     assert not store.list_keys("messages/")
     assert watch.review_usage(cfg)["count"] == 0
 
@@ -444,7 +528,7 @@ def test_sigterm_unwinds_the_provider_and_restores_handlers(project, monkeypatch
     import signal
 
     store, cfg = project
-    submit(store)
+    submission = submit(store)
 
     def stop(*_):
         signal.raise_signal(signal.SIGTERM)
@@ -458,7 +542,18 @@ def test_sigterm_unwinds_the_provider_and_restores_handlers(project, monkeypatch
     original = signal.signal(signal.SIGTERM, unexpected)
     try:
         res = CliRunner().invoke(
-            cli, ["watch", "--task", "work", "--review-with", "claude", "--timeout", "0"]
+            cli,
+            [
+                "watch",
+                "--task",
+                "work",
+                "--review-with",
+                "claude",
+                "--submission",
+                submission,
+                "--timeout",
+                "0",
+            ],
         )
         assert res.exit_code and signal.getsignal(signal.SIGTERM) is unexpected
         assert watch.review_usage(cfg)["runs"][0]["outcome"] == "interrupted"

@@ -81,6 +81,7 @@ def _check_profile(cfg):
     type=click.Choice(PROVIDERS),
     help="Spend one CLI turn on the named task's submitted brief, note and evidence.",
 )
+@click.option("--submission", metavar="ID", help="Exact inspected submission ID for --review-with.")
 @click.option("--model", metavar="ID", help="Model for --review-with, such as claude-opus-5-5.")
 @click.option(
     "--send-to-assignee",
@@ -89,11 +90,12 @@ def _check_profile(cfg):
     help="Send the advice to the developer via Tracecraft mail.",
 )
 @click.option("--json", "as_json", is_flag=True, help="Print one JSON object per notification.")
-def watch(name, once, interval, timeout, provider, model, share, as_json) -> None:
+def watch(name, once, interval, timeout, provider, submission, model, share, as_json) -> None:
     """Watch directed task changes. The default never starts a model or writes to the project.
 
-    Review mode needs an explicit private profile, --task and a clean matching Git
-    checkout. It never approves a submission. The provider receives no files or tools.
+    Review mode needs an explicit private profile, --task, --submission and a clean
+    matching Git checkout. It checks once and never approves a submission.
+    The provider receives no files or tools.
     """
     from tracecraft import watch as watcher
 
@@ -103,7 +105,12 @@ def watch(name, once, interval, timeout, provider, model, share, as_json) -> Non
     )
     require(not provider or name, "Choose one --task for a review.")
     require(
-        provider or not (model is not None or share), "Use --review-with for model or mail options."
+        not provider or re.fullmatch(r"[0-9a-f]{64}", submission or ""),
+        "Use --submission with the exact inspected submission ID for --review-with.",
+    )
+    require(
+        provider or not (submission is not None or model is not None or share),
+        "Use --review-with for submission, model or mail options.",
     )
     require(
         model is None or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}", model), "Invalid model."
@@ -126,6 +133,7 @@ def watch(name, once, interval, timeout, provider, model, share, as_json) -> Non
                 interval=interval,
                 timeout=timeout,
                 provider=provider,
+                submission=submission,
                 model=model,
                 share=share,
                 emit=lambda event: _display(event, as_json),

@@ -26,6 +26,15 @@ Run `tracecraft demo --interactive` to walk through each step.
 S3 and MCP support are included. Only Hugging Face storage needs the optional
 `python -m pip install './tracecraft_ai-@VERSION@-py3-none-any.whl[huggingface]'`.
 
+## Search your own conversations
+
+On macOS or Linux, run `tracecraft start` to check known history locations
+for Claude Code, Codex, T3 Code, Hermes and OpenClaw. Expand a source and
+pick a conversation. Import indexes the selected messages locally. Search
+for a term you remember, then open a match to see its context. The
+[personal library guide](docs/personal-library.md) covers private plaintext
+storage, optional refresh, saved decisions and Markdown export.
+
 ## Try a developer and reviewer
 
 With Git installed, run `python -I benchmarks/watch_smoke.py`. It creates

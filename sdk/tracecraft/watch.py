@@ -78,34 +78,40 @@ def _target(row, agent):
     return row["status"] != "in_progress" and row["next_agent"] == agent
 
 
-def _checked(store, cfg, row):
+def _checked(store, cfg, row, submission):
     if cfg.get("backend") == "hf":
         require(store.bucket_privacy() is True, "Reviews need a verified private HF bucket.")
     fresh = tasks.show(store, row["task"])
     require(
-        row["head"] == fresh["head"]
-        and fresh["status"] == "submitted"
+        fresh["status"] == "submitted"
+        and row["head"] == fresh["head"] == fresh["submission"]["id"] == submission
         and fresh["reviewer"] == cfg["agent_id"]
         and not fresh["blocked_by"]
         and not fresh["changed_keys"]
         and fresh["revision_check"] == "matches",
-        "Review withheld. Check the exact task, linked decisions and clean submitted revision.",
+        "Review withheld. Check the exact submission, linked decisions and clean submitted revision.",
     )
     return fresh
 
 
-def _advice(store, cfg, journal, row, event, provider, model, share):
+def _advice(store, cfg, journal, row, event, provider, model, share, submission):
     # Recheck mutable evidence immediately before reserving. A failure here
     # MUST NOT consume the one allowed launch for this submission.
     require(
         not row["assignee"].startswith("_") and not row["reviewer"].startswith("_"),
         "Use personal identities for advisory reviews. Reserved mailboxes are unavailable.",
     )
-    fresh = _checked(store, cfg, row)
-    key = "reviews/" + event["submission"] + ".json"
+    _checked(store, cfg, row, submission)
+    key = "reviews/" + submission + ".json"
     receipt = dict(event, provider=provider, requested_model=model, outcome="reserved", usage={})
     if not _reserve(journal, key, receipt):
         return dict(event, outcome="already_reserved")
+    try:
+        fresh = _checked(store, cfg, row, submission)
+    except Exception:
+        # No provider has started, so a failed recheck can release the reservation.
+        journal.delete(key)
+        raise
     # Reservation precedes any model launch and survives a hard kill. Never
     # retry automatically when a prior attempt might already have incurred usage.
     started = time.monotonic()
@@ -113,7 +119,7 @@ def _advice(store, cfg, journal, row, event, provider, model, share):
     try:
         answer = live.review_submission(provider, fresh, model)
         receipt.update(model=answer.get("model"), usage=answer["usage"])
-        _checked(store, cfg, row)
+        _checked(store, cfg, row, submission)
         body = text(" ".join(answer["body"].split()))
         if share:
             author = cfg["agent_id"]
@@ -215,6 +221,7 @@ def run(
     model: str | None,
     share: bool,
     emit: Callable[[dict], None],
+    submission: str | None = None,
 ) -> None:
     """Publish current, directed transitions. Only replay history when task keys change."""
     journal = _journal(cfg)
@@ -224,8 +231,20 @@ def run(
         not provider or (name and once and provider in live.PROVIDERS),
         "Choose one task and provider.",
     )
-    prefix = f"tasks/{name}/" if name else "tasks/"
     start = time.monotonic()
+    if provider:
+        require(submission, "Choose the exact inspected submission ID.")
+        # Consent covers one inspected submission. Never wait for a future one.
+        row = tasks._load(store, name)
+        require(
+            row["status"] == "submitted" and row["reviewer"] == agent and row["head"] == submission,
+            "Review withheld. Inspect the current submission before requesting advice.",
+        )
+        event = _event(row, "task", "startup", 1, start)
+        emit(_advice(store, cfg, journal, row, event, provider, model, share, submission))
+        return
+    require(submission is None, "Choose a provider for the submission.")
+    prefix = f"tasks/{name}/" if name else "tasks/"
     previous = None
     pending, mail_cache = {}, {}
     trigger = "startup"
@@ -239,19 +258,16 @@ def run(
             for row in tasks.iter_tasks(store, keys=keys):
                 if name and row["task"] != name:
                     continue
-                if not provider and row["status"] == "submitted" and row["assignee"] == agent:
+                if row["status"] == "submitted" and row["assignee"] == agent:
                     pending[row["task"]] = row
                     continue
-                if not _target(row, agent) or (provider and row["status"] != "submitted"):
+                if not _target(row, agent):
                     continue
                 if row["status"] == "assigned" and tasks._blocked(store, row):
                     # A prerequisite can change outside the watched task's prefix.
                     previous = None
                     continue
                 event = _event(row, "task", trigger, scans, start)
-                if provider:
-                    emit(_advice(store, cfg, journal, row, event, provider, model, share))
-                    return
                 event.update(outcome="notified")
                 if not _reserve(journal, "notices/" + row["head"] + ".json", event):
                     continue

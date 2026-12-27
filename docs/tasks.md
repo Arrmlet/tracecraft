@@ -68,7 +68,15 @@ user-owned private profile (mode 0600). Use the matching identity.
 
 ```sh
 tracecraft task show prices --json
-tracecraft watch --task prices --timeout 0 --review-with claude --model claude-opus-5-5 --json
+```
+
+Replace `SUBMISSION_ID` with the full `submission.id` from the output you
+inspected and received permission to send. Review mode checks once.
+If the submission changes, inspect it again and obtain fresh permission
+even when the Git commit is unchanged.
+
+```sh
+tracecraft watch --task prices --submission SUBMISSION_ID --review-with claude --model claude-opus-5-5 --json
 tracecraft team usage --json
 ```
 

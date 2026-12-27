@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "codex/**"]
 
 jobs:
   lint:
@@ -27,12 +27,12 @@ jobs:
       - name: Lint (ruff check)
         run: |
           ruff check sdk/
-          ruff check --config sdk/pyproject.toml scripts/ examples/install_skill.py benchmarks/recovery_smoke.py benchmarks/capture_smoke.py benchmarks/watch_smoke.py benchmarks/memory_bench.py benchmarks/test_memory_bench.py
+          ruff check --config sdk/pyproject.toml scripts/ examples/install_skill.py benchmarks/resume_acceptance.py benchmarks/recovery_smoke.py benchmarks/capture_smoke.py benchmarks/watch_smoke.py benchmarks/memory_bench.py benchmarks/test_memory_bench.py
 
       - name: Check formatting (ruff format)
         run: |
           ruff format --check sdk/
-          ruff format --check --config sdk/pyproject.toml scripts/ examples/install_skill.py benchmarks/recovery_smoke.py benchmarks/capture_smoke.py benchmarks/watch_smoke.py benchmarks/memory_bench.py benchmarks/test_memory_bench.py
+          ruff format --check --config sdk/pyproject.toml scripts/ examples/install_skill.py benchmarks/resume_acceptance.py benchmarks/recovery_smoke.py benchmarks/capture_smoke.py benchmarks/watch_smoke.py benchmarks/memory_bench.py benchmarks/test_memory_bench.py
 
   pytest:
     runs-on: ubuntu-latest
@@ -72,3 +72,7 @@ jobs:
           "$RUNNER_TEMP/verify/bin/python" -I scripts/verify_install.py
           "$RUNNER_TEMP/verify/bin/python" -I benchmarks/capture_smoke.py
           "$RUNNER_TEMP/verify/bin/python" -I benchmarks/watch_smoke.py
+
+      - name: Check all six resume outcomes against the installed wheel
+        if: matrix.python-version == '3.12'
+        run: python -BI benchmarks/resume_acceptance.py --python "$RUNNER_TEMP/verify/bin/python"
