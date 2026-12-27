@@ -10,6 +10,7 @@ import math
 import os
 import re
 import sqlite3
+import stat
 import unicodedata
 from collections import defaultdict
 from contextlib import closing, contextmanager
@@ -37,6 +38,9 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
     kind TEXT, source TEXT, digest TEXT, PRIMARY KEY(kind, source)
 );
+CREATE TABLE IF NOT EXISTS local_imports (
+    source TEXT PRIMARY KEY, label TEXT, updated REAL, size INTEGER, stamp TEXT, identity TEXT
+);
 CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY, kind TEXT, source TEXT, ref TEXT UNIQUE,
     author TEXT, created_at TEXT, body TEXT, evidence TEXT
@@ -59,6 +63,10 @@ END;
 
 def index_path(cfg):
     """A different index per destination and agent. Never persist credentials."""
+    # Only a caller in this process can supply a Path. Never follow a value
+    # supplied by a JSON project config or browser request.
+    if isinstance(root := cfg.get("_library_root"), Path):
+        return root / "library.sqlite3"
     scope = {
         "backend": cfg.get("backend", "s3"),
         "endpoint": endpoint(cfg),
@@ -73,10 +81,12 @@ def index_path(cfg):
 
 def _private(path):
     info = path.lstat()
-    if path.is_symlink() or (
-        os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077)
+    if (
+        stat.S_ISLNK(info.st_mode)
+        or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1)
+        or (os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077))
     ):
-        raise click.ClickException("Expected a private, user-owned library without symlinks.")
+        raise click.ClickException("Expected a private, user-owned library without links.")
 
 
 @contextmanager
@@ -118,9 +128,15 @@ def _message(row):
     if not isinstance(row, dict) or row.get("isMeta") or "toolUseResult" in row:
         return
     event = row.get("payload", row.get("message", row))
-    if not isinstance(event, dict) or event.get("channel") == "analysis":
+    if (
+        not isinstance(event, dict)
+        or row.get("channel") == "analysis"
+        or event.get("channel") == "analysis"
+    ):
         return
     if row.get("type") == "event_msg":
+        if not isinstance(event.get("type"), str):
+            return
         role = {"user_message": "user", "agent_message": "assistant"}.get(event.get("type"))
         body = event.get("message")
     else:
@@ -140,13 +156,18 @@ def _message(row):
         return role, body
 
 
-def _transcript(lines):
+def _transcript(lines, *, strict=False):
     previous = None
+    found = False
     for line_no, line in enumerate(lines, 1):
         try:
             row = json.loads(line)
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError) as exc:
+            if strict and line.strip():
+                raise click.ClickException("Invalid or incomplete local transcript.") from exc
             continue
+        if strict and not isinstance(row, dict):
+            raise click.ClickException("Invalid or incomplete local transcript.")
         if not (message := _message(row)):
             continue
         # Codex can record a single turn as both an event and a response item.
@@ -163,7 +184,13 @@ def _transcript(lines):
             continue
         previous = message, envelope
         author, body = message
-        yield f"L{line_no}", author, row.get("timestamp"), body, []
+        found = True
+        timestamp = row.get("timestamp")
+        if not isinstance(timestamp, (str, int, float)):
+            timestamp = None
+        yield f"L{line_no}", author, timestamp, body, []
+    if strict and not found:
+        raise click.ClickException("No user or assistant text in this session.")
 
 
 def _discussion(thread):
@@ -194,10 +221,10 @@ def _project(store, agent):
             version = fingerprint(doc)
         evidence = [doc["source"]] if doc.get("source") else []
         row = (version, doc.get("set_by"), doc.get("set_at"), doc["value"], evidence)
-        yield "decision", name, fingerprint(doc), [row]
+        yield "decision", name, fingerprint(doc), [row], None
 
     for thread in iter_threads(store, agent):
-        yield "thread", thread["id"], thread["head"], _discussion(thread)
+        yield "thread", thread["id"], thread["head"], _discussion(thread), None
 
     # One listing for every recording. Only download committed data in changed sessions.
     manifests = []
@@ -217,21 +244,46 @@ def _project(store, agent):
         if not isinstance(doc, dict) or doc.get("harness") != name or doc.get("session_id") != sid:
             raise click.ClickException("Missing or inconsistent session metadata.")
         keys = committed_parts(doc, prefix, parts[prefix])
-        yield "session", f"{name}/{sid}", fingerprint(doc), _transcript(_lines(store, doc, keys))
+        rows = _transcript(_lines(store, doc, keys))
+        yield "session", f"{name}/{sid}", fingerprint(doc), rows, None
 
 
-def _update(cfg, sources, *, refresh):
+def _update(cfg, sources, *, refresh, expected=None):
     """Replace sources atomically. A failed download rolls back the refresh."""
     updated = unchanged = 0
     with _open(cfg, write=True) as db:
-        prior = {
-            (row["kind"], row["source"]): row["digest"]
-            for row in db.execute(
-                "SELECT * FROM sources WHERE (kind = 'local') = ?", (not refresh,)
-            )
-        }
-        for kind, source, digest, rows in sources:
-            old = prior.pop((kind, source), None)
+        prior = {}
+        if refresh:
+            prior = {
+                (row["kind"], row["source"]): row["digest"]
+                for row in db.execute("SELECT * FROM sources WHERE kind != 'local'")
+            }
+        for kind, source, digest, rows, details in sources:
+            if refresh:
+                old = prior.pop((kind, source), None)
+            else:
+                # A single local import should not enumerate every previous session.
+                previous = db.execute(
+                    "SELECT digest, identity, stamp FROM sources LEFT JOIN local_imports USING(source) "
+                    "WHERE kind='local' AND source=?",
+                    (source,),
+                ).fetchone()
+                if expected is not None and (
+                    not previous
+                    or not previous["identity"]
+                    or expected.get(source) != (previous["identity"], previous["stamp"])
+                    or details["identity"] != previous["identity"]
+                ):
+                    raise click.ClickException("Local selection changed. Choose the session again.")
+                old = previous["digest"] if previous else None
+                if details is None:
+                    db.execute("DELETE FROM local_imports WHERE source=?", (source,))
+                else:
+                    db.execute(
+                        "INSERT OR REPLACE INTO local_imports "
+                        "VALUES (:source, :label, :updated, :size, :stamp, :identity)",
+                        dict(source=source, **details),
+                    )
             if old == digest:
                 unchanged += 1
                 continue
@@ -301,9 +353,112 @@ def import_sessions(cfg, name, *, session_ids=(), cwd=None, all_sessions=False):
                 f"{name}/{sid}",
                 hashlib.sha256(data).hexdigest(),
                 _transcript(io.BytesIO(data)),
+                None,
             )
 
     return _update(cfg, selected(), refresh=False)
+
+
+def _local_details(record):
+    """Keep only display metadata and opaque refresh checks. Never persist the adapter path."""
+    group, updated, size = record.group, record.updated, record.size
+    stamp, identity = record.stamp, getattr(record, "identity", None)
+    if (
+        not isinstance(group, str)
+        or not group.isprintable()
+        or "/" in group
+        or "\\" in group
+        or (
+            updated is not None
+            and (type(updated) not in (float, int) or not math.isfinite(updated))
+        )
+        or (size is not None and (type(size) is not int or not 0 <= size < 2**63))
+        or any(
+            not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,256}", value)
+            for value in (stamp, identity)
+            if value is not None
+        )
+        or stamp is None
+    ):
+        raise click.ClickException("Invalid local session metadata.")
+    return dict(label=_clean(group), updated=updated, size=size, stamp=stamp, identity=identity)
+
+
+def import_local(cfg, sources, *, expected=None):
+    """Atomically index selected (harness, discovery record, JSONL bytes) snapshots.
+
+    For ongoing refreshes pass {source: (identity, stamp)} from local_inventory.
+    Comparing under the write lock prevents restoring a concurrently forgotten import.
+    """
+
+    def selected():
+        seen = set()
+        for name, record, data in sources:
+            session_prefix(name, record.sid)
+            source = f"{name}/{record.sid}"
+            if source in seen:
+                raise click.ClickException("Ambiguous local session ID.")
+            seen.add(source)
+            if not isinstance(data, bytes) or not data:
+                raise click.ClickException("Empty or unreadable local transcript.")
+            # Only reuse digests computed after strict parsing. Legacy imports
+            # can include empty sessions and skip incomplete records.
+            digest = "checked:" + hashlib.sha256(data).hexdigest()
+            rows = _transcript(io.BytesIO(data), strict=True)
+            yield "local", source, digest, rows, _local_details(record)
+        if not seen:
+            raise click.ClickException("Select at least one local session.")
+
+    return _update(cfg, selected(), refresh=False, expected=expected)
+
+
+def local_inventory(cfg, *, previews=False):
+    """List only imported sessions. Older libraries are readable without schema writes."""
+    with _open(cfg) as db:
+        if db is None:
+            return []
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_imports'"
+        ).fetchone():
+            details = "local_imports"
+        else:
+            details = "(SELECT NULL source, NULL label, NULL updated, NULL size, NULL stamp, NULL identity)"
+        # Only the post-import library view needs message excerpts. Discovery and
+        # refresh must be able to compare metadata without fetching any text.
+        preview = ""
+        if previews:
+            preview = """, (SELECT substr(e.body, 1, 96) FROM entries e
+                        WHERE e.kind='local' AND e.source=s.source
+                        ORDER BY e.id LIMIT 1) AS preview"""
+        rows = db.execute(f"""
+            SELECT s.source, COALESCE(d.label, '') AS "group", d.updated, d.size, d.stamp, d.identity,
+                   (SELECT COUNT(*) FROM entries e
+                    WHERE e.kind='local' AND e.source=s.source) AS entries
+                   {preview}
+            FROM sources s LEFT JOIN {details} d ON d.source=s.source
+            WHERE s.kind='local' ORDER BY d.updated DESC, s.source
+        """)
+        return [dict(row) for row in rows]
+
+
+def local_entries(cfg, source, offset=0, limit=50):
+    """Read a bounded page in original transcript order from the private index only."""
+    if (
+        not isinstance(source, str)
+        or type(offset) is not int
+        or not 0 <= offset < 2**63
+        or type(limit) is not int
+        or not 1 <= limit <= 100
+    ):
+        raise click.ClickException("Choose a local source, nonnegative offset and limit of 1–100.")
+    with _open(cfg) as db:
+        if db is None:
+            return []
+        rows = db.execute(
+            "SELECT * FROM entries WHERE kind='local' AND source=? ORDER BY id LIMIT ? OFFSET ?",
+            (source, limit, offset),
+        )
+        return [_entry(row) for row in rows]
 
 
 def forget(cfg, name, session_id):
@@ -316,6 +471,7 @@ def forget(cfg, name, session_id):
         ).rowcount:
             raise click.ClickException("Local import not found.")
         db.execute("DELETE FROM entries WHERE kind='local' AND source=?", (source,))
+        db.execute("DELETE FROM local_imports WHERE source=?", (source,))
     return {"removed": source}
 
 
