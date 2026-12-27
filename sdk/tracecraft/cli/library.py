@@ -11,6 +11,8 @@ from tracecraft.harness import REGISTRY
 from tracecraft.replay import printable
 from tracecraft.store import get_store
 
+LOCAL_CHOICES = sorted([*REGISTRY, "t3code"])
+
 
 @click.group()
 def library():
@@ -32,22 +34,46 @@ def index(as_json):
     _summary(archive.index(store, cfg), as_json)
 
 
+@library.command("sources")
+@click.option("--harness", required=True, type=click.Choice(LOCAL_CHOICES))
+@click.option("--json", "as_json", is_flag=True)
+def sources(harness, as_json):
+    """List session metadata across projects from one known local agent location."""
+    from tracecraft.personal import discover, _summary
+
+    rows = [_summary(row) for row in discover(harness)]
+    if as_json:
+        click.echo(json.dumps(rows))
+    else:
+        for row in rows:
+            click.echo(printable(f"{row['id']} · {row['group']}"))
+        click.echo(f"{len(rows)} sessions")
+
+
 @library.command("import")
-@click.option("--harness", required=True, type=click.Choice(sorted(REGISTRY)))
+@click.option("--harness", required=True, type=click.Choice(LOCAL_CHOICES))
 @click.option("--session-id", "session_ids", multiple=True, help="Exact ID, repeatable.")
 @click.option("--cwd", type=click.Path(file_okay=False, exists=True, path_type=Path))
 @click.option("--all", "all_sessions", is_flag=True, help="All Claude Code sessions in --cwd.")
 @click.option("--json", "as_json", is_flag=True)
 def import_cmd(harness, session_ids, cwd, all_sessions, as_json):
     """Index selected local user/assistant text. No upload, even with S3/HF configured."""
-    result = archive.import_sessions(
-        load_config(), harness, session_ids=session_ids, cwd=cwd, all_sessions=all_sessions
-    )
+    cfg = load_config()
+    if harness == "t3code" or isinstance(cfg.get("_library_root"), Path):
+        from tracecraft.personal import selected_sources
+
+        if cwd is not None or all_sessions:
+            raise click.UsageError("Choose exact session IDs from library sources.")
+        result = archive.import_local(cfg, selected_sources(harness, session_ids))
+    else:
+        result = archive.import_sessions(
+            cfg, harness, session_ids=session_ids, cwd=cwd, all_sessions=all_sessions
+        )
     _summary(result, as_json)
 
 
 @library.command("forget")
-@click.option("--harness", required=True, type=click.Choice(sorted(REGISTRY)))
+@click.option("--harness", required=True, type=click.Choice(LOCAL_CHOICES))
 @click.option("--session-id", required=True)
 @click.option("--json", "as_json", is_flag=True)
 def forget(harness, session_id, as_json):

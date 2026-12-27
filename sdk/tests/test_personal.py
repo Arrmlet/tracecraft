@@ -1,0 +1,235 @@
+"""Browser actions and CLI commands use the same isolated, opt-in local library."""
+
+import json
+import os
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+
+import click
+import pytest
+from click.testing import CliRunner
+
+from tracecraft import library, personal
+from tracecraft.cli import cli, start, workspace
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="Personal library requires POSIX.")
+
+
+def rollout(sid, body):
+    path = Path.home() / f".codex/sessions/2026/05/20/rollout-2026-05-20T12-00-00-{sid}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as stream:
+        print(json.dumps({"role": "assistant", "content": body}), file=stream)
+    return path
+
+
+def select(app, *ids, follow=False):
+    scan = app.api({"action": "discover"})
+    rows = next(group["sessions"] for group in scan["groups"] if group["name"] == "codex")
+    choices = {row["id"]: row["choice"] for row in rows}
+    return dict(
+        action="import", ticket=scan["ticket"], choices=[choices[i] for i in ids], follow=follow
+    )
+
+
+def invoke(*args):
+    result = CliRunner().invoke(cli, list(args))
+    assert result.exit_code == 0, (result.output, result.exception)
+    return result.output
+
+
+def test_interactive_default_is_distinct_from_help_and_pipes(monkeypatch):
+    calls = []
+    monkeypatch.setattr(start, "callback", lambda **options: calls.append(options))
+    assert "start" in invoke()
+    assert "start" in invoke("--help")
+    assert not calls and not (Path.home() / ".tracecraft").exists()
+    with CliRunner().isolation():
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+        cli.main(args=[], standalone_mode=False)
+    assert calls == [dict(directory=None, port=0, launch=True)]
+
+
+def test_start_no_open_respects_local_scope_without_discovery(tmp_path, monkeypatch):
+    started = []
+
+    def fake_server(store, cfg, port, *, personal):
+        assert store is personal.store and cfg is personal.cfg and port == 0
+        assert store.path == tmp_path / "trial" / "personal"
+        server = nullcontext()
+        server.serve_forever = lambda: started.append(True)
+        return server, "test-link"
+
+    monkeypatch.setattr(workspace, "make_server", fake_server)
+    monkeypatch.setattr("webbrowser.open", lambda *_: pytest.fail("Opened a real browser"))
+    monkeypatch.setattr(personal, "discover", lambda *_: pytest.fail("Unexpected discovery"))
+    assert "test-link" in invoke("start", "--no-open", "--directory", str(tmp_path / "trial"))
+    assert started == [True]
+    for args in (["--personal", "init"], ["--personal", "session"], ["--directory", "trial"]):
+        assert CliRunner().invoke(cli, args).exit_code == 2
+
+
+def test_discovery_only_reads_selected_sessions_and_rejects_ticket_replay(monkeypatch):
+    selected = rollout("chosen", "Chosen content")
+    rollout("other", "Private content")
+    app = personal.Personal()
+    opened = []
+    original = personal._read
+
+    def counted(name, row):
+        opened.append((name, row.sid))
+        return original(name, row)
+
+    monkeypatch.setattr(personal, "_read", counted)
+    assert not app.api({"action": "home"})["items"]
+    scan = app.api({"action": "discover"})
+    assert "content" not in json.dumps(scan) and str(Path.home()) not in json.dumps(scan)
+    request = select(app, "chosen")
+    index = request["choices"][0]
+    for changes in (
+        dict(ticket=scan["ticket"]),
+        dict(ticket="forged"),
+        dict(choices=[]),
+        dict(choices=["../project"]),
+        dict(choices=[index, index]),
+        dict(choices=[index, 123456]),
+        dict(choices=[False]),
+        dict(choices=[-1]),
+        dict(follow="yes"),
+    ):
+        with pytest.raises(click.ClickException):
+            app.api(request | changes)
+    assert not opened and not library.index_path(app.cfg).exists()
+    assert app.api(request)["updated"] == 1
+    with pytest.raises(click.ClickException):
+        app.api(request)
+    assert opened == [("codex", "chosen")]
+    assert not app.api({"action": "search", "query": "Private"})["items"]
+    (item,) = app.api({"action": "home"})["items"]
+    assert not item["following"] and item["preview"] == "Chosen content"
+    assert "preview" not in library.local_inventory(app.cfg)[0]
+    assert "Chosen content" not in json.dumps(app.api({"action": "discover"}))
+    refresh = select(app, "chosen")
+    app.api(dict(action="forget", source="codex/chosen"))
+    with pytest.raises(click.ClickException):
+        app.api(refresh)
+    assert not app.api({"action": "home"})["items"]
+    assert "Chosen content" in selected.read_text()
+
+
+def test_changed_or_corrupt_session_does_not_block_selected_neighbors():
+    rollout("one", "First text")
+    rollout("two", "Valid text")
+    broken = rollout("broken", "Truncated")
+    with broken.open("a") as stream:
+        stream.write('{"role":"user"')
+    app = personal.Personal()
+    request = select(app, "one", "two", "broken", follow=True)
+    rollout("one", "Changed during selection")
+    result = app.api(request)
+    assert result["updated"] == 1 and set(result["skipped"]) == {"codex/one", "codex/broken"}
+    (item,) = app.api({"action": "home"})["items"]
+    assert item["source"] == "codex/two" and item["following"]
+
+
+def test_refresh_follows_only_live_selected_files_and_pauses():
+    rollout("chosen", "First")
+    app = personal.Personal()
+    app.api(select(app, "chosen", follow=True))
+    rollout("new", "Never requested")
+    rollout("chosen", "Second")
+    assert app.api({"action": "sync"})["updated"] == 1
+    assert app.api({"action": "sync"})["unchanged"] == 0  # No reimport of unmodified sources.
+    (item,) = app.api({"action": "home"})["items"]
+    assert item["source"] == "codex/chosen" and item["entries"] == 2
+    assert not personal.Personal().api({"action": "home"})["items"][0]["following"]
+    assert app.api({"action": "pause"})["following"] == 0
+    chosen = rollout("chosen", "After pause")
+    assert not app.api({"action": "sync"})["updated"]
+    assert not app.api({"action": "search", "query": "pause"})["items"]
+    app.api(select(app, "chosen", follow=True))
+    chosen.rename(chosen.with_suffix(".bak"))
+    rollout("chosen", "Replacement")
+    stopped = app.api({"action": "sync"})
+    assert stopped["stopped"] == ["codex/chosen"] and stopped["following"] == 0
+    assert not app.api({"action": "search", "query": "Replacement"})["items"]
+
+
+def test_concurrent_forget_cannot_be_undone_by_sync(monkeypatch):
+    rollout("chosen", "First")
+    app, other = personal.Personal(), personal.Personal()
+    app.api(select(app, "chosen", follow=True))
+    rollout("chosen", "Second")
+    original = personal._read
+
+    def concurrent(name, row):
+        data = original(name, row)
+        other.api(dict(action="forget", source="codex/chosen"))
+        return data
+
+    monkeypatch.setattr(personal, "_read", concurrent)
+    assert not app.api({"action": "sync"})["following"]
+    assert not app.api({"action": "home"})["items"]
+
+
+def test_personal_shares_cli_index_without_inheriting_project_credentials(tmp_path, monkeypatch):
+    profile = tmp_path / "profile.json"
+    profile.write_text("invalid project profile")
+    Path(".tracecraft.json").write_text("invalid checkout profile")
+    monkeypatch.setenv("TRACECRAFT_CONFIG", str(profile))
+    monkeypatch.setenv("TRACECRAFT_AGENT", "somebody-else")
+    chosen = rollout("chosen", "SQLite timed out.")
+    rollout("other", "Excluded")
+    parent = tmp_path / "private"
+    args = ("--personal", "--directory", str(parent))
+    source = ("--harness", "codex")
+    listed = json.loads(invoke(*args, "library", "sources", *source, "--json"))
+    assert {item["id"] for item in listed} == {"chosen", "other"}
+    assert str(Path.home()) not in json.dumps(listed)
+    invoke(*args, "library", "import", *source, "--session-id", "chosen")
+    assert not personal.Personal().api({"action": "home"})["items"]
+    app = personal.Personal(parent)
+    (found,) = app.api(dict(action="search", query="SQLite"))["items"]
+    ref = found["ref"]
+    (item,) = app.api(dict(action="read", source="codex/chosen"))["items"]
+    assert item["ref"] == ref
+    assert not json.loads(invoke(*args, "memory", "recall", "SQLite", "--json"))["context"]
+    save = dict(action="save", key="sqlite.queue", value="Use a single SQLite writer.", ref=ref)
+    with pytest.raises(click.ClickException):
+        app.api(save | {"check": "forged"})
+    chosen.write_text(json.dumps(dict(role="assistant", content="Retested SQLite.")))
+    app.api(select(app, "chosen"))
+    with pytest.raises(click.ClickException):
+        app.api(save | {"check": item["check"]})
+    (current,) = app.api(dict(action="lookup", ref=ref))["items"]
+    assert app.api(save | {"check": current["check"]})["saved"] == save["key"]
+    with pytest.raises(click.ClickException):
+        app.api(save | {"check": current["check"], "value": "Overwrite"})
+    recalled = json.loads(invoke(*args, "memory", "recall", "SQLite", "--json"))["context"]
+    assert save["value"] in recalled and ref in recalled
+    export = app.api(dict(action="export", directory=str(tmp_path / "unexpected")))
+    folder = Path(export["index"]).parent
+    assert folder.parent == parent / "personal" and export["notes"] == 2
+    assert not (tmp_path / "unexpected").exists()
+    (note,) = folder.glob("local-*.md")
+    (decision,) = folder.glob("decision-*.md")
+    assert note.name in decision.read_text() and "Retested" in note.read_text()
+    assert "Excluded" not in note.read_text()
+    assert profile.read_text() == "invalid project profile"
+
+
+def test_personal_cli_requires_exact_ids_and_validates_all_before_reading(monkeypatch):
+    rollout("one", "First")
+    args = ["--personal", "library", "import", "--harness", "codex"]
+    monkeypatch.setattr(personal, "_read", lambda *_: pytest.fail("Unexpected read"))
+    for fields in (
+        [],
+        ["--all"],
+        ["--cwd", ".", "--session-id", "one"],
+        ["--session-id", "one", "--session-id", "one"],
+        ["--session-id", "one", "--session-id", "missing"],
+    ):
+        result = CliRunner().invoke(cli, args + fields)
+        assert result.exit_code in (1, 2) and "session" in result.output.lower()
