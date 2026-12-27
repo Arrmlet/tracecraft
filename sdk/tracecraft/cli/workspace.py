@@ -92,8 +92,13 @@ def dispatch(store, cfg, data):
     raise ValueError("Unknown workspace action")
 
 
-def make_server(store, cfg, port=0):
-    from tracecraft.workspace_ui import HTML, CSS, JS
+def make_server(store, cfg, port=0, *, personal=None):
+    # A project workspace, including a disposable demo, can never enumerate this
+    # machine. Only the dedicated local application receives that capability.
+    if personal is None:
+        from tracecraft.workspace_ui import HTML, CSS, JS
+    else:
+        from tracecraft.personal_ui import HTML, CSS, JS
 
     token = secrets.token_urlsafe(32)
     lock = Lock()
@@ -155,7 +160,7 @@ def make_server(store, cfg, port=0):
                 if not isinstance(data, dict):
                     raise ValueError
                 with lock:
-                    result = dispatch(store, cfg, data)
+                    result = personal.api(data) if personal else dispatch(store, cfg, data)
             except click.ClickException as exc:
                 message = str(exc)
                 if message.startswith(("HF ", "S3 ", "Library operation failed", "Local ")):

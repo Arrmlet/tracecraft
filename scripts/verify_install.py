@@ -79,6 +79,12 @@ def verify(home, hosts):
     check(race["winners"] == [race["stored_owner"]], "Expected one matching owner")
     print(f"OK  Tracecraft {VERSION}, offline demo and single claim winner")
 
+    if os.name == "posix":
+        check("--no-open" in cli("start", "--help"), "Personal library command")
+        metadata = json.loads(cli("library", "sources", "--harness", "t3code", "--json"))
+        check(metadata == [], "Expected an empty T3 Code history in the temporary home")
+        print("OK  Personal library and T3 Code discovery in an empty profile")
+
     config = json.loads(cli("mcp", "--demo", "--print-config", "claude-code"))["mcpServers"][
         "tracecraft-demo"
     ]
