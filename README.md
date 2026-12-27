@@ -16,16 +16,42 @@ Tracecraft stores project records locally on POSIX, in S3-compatible storage or 
 - **Review** a specific submission in a separate checkout. Watch for the reply, request changes and verify the corrected commit.
 - **Coordinate** through shared memory, mailboxes and task claims. The [MinIO benchmark](benchmarks/) recorded one winner in each of 1,200 races using conditional creation. Hugging Face claims are best effort.
 
-## Try 0.5.0 from this checkout
+## Quickstart
 
-Use a Python 3.11+ virtual environment. From the repository root, run the following to experiment without a bucket or agent credentials.
+Use a Python 3.11+ virtual environment. Try a handoff with synthetic data.
+No account, API key or bucket is required.
 
 ```sh
-python -m pip install ./sdk
-tracecraft start
+python -m pip install --upgrade 'tracecraft-ai>=0.5.0'
+tracecraft resume --demo
+tracecraft resume --demo --overview --json
 ```
 
-On macOS or Linux, **Import conversations** checks session metadata in known
+`tracecraft resume --demo` checks a handoff that says to send
+prices in dollars. The team has since switched to integer cents. Tracecraft
+flags the change and withholds the stale instruction. The JSON overview
+lists three assignments so an agent can choose what to inspect next.
+
+For a configured project, run `tracecraft resume` to find work directed to you.
+Use `tracecraft resume --step api --next-step client --json` to check a specific
+successor. See [how the checks work](docs/project-memory.md#check-before-resuming).
+
+### Connect an agent
+
+Install the [Claude Code or Codex plugin](docs/plugins.md#install-from-github)
+to teach your agent the CLI workflows. To inspect a handoff over read-only
+[MCP](docs/mcp.md), print the demo configuration for your client.
+These commands leave your settings unchanged.
+
+```sh
+tracecraft mcp --demo --print-config codex
+tracecraft mcp --demo --print-config claude-code
+```
+
+### Search past conversations
+
+Run `tracecraft start` on macOS or Linux to open the local library.
+**Import conversations** checks session metadata in known
 agent locations. Expand a source and choose a session. **Count selected
 messages** reads it locally without saving text. Import it to search for
 an error you remember, open the original exchange and save the fix as a
@@ -33,20 +59,15 @@ decision. The [personal library](docs/personal-library.md) keeps a local
 plaintext index in `~/.tracecraft/personal/`. No conversations are preselected
 or uploaded. T3 Code support covers local SQLite history only.
 
-For a disposable project with synthetic messages use the following commands.
+### Explore the demos
 
 ```sh
-tracecraft resume --demo           # Why is the old checkout instruction unsafe?
-tracecraft workspace --demo --open  # Disposable project on macOS or Linux
 tracecraft demo --interactive
-python -I benchmarks/capture_smoke.py
+tracecraft workspace --demo --open  # Disposable project on macOS or Linux
 ```
 
-The old client sends dollars. The team has since switched to integer cents. **Resume** flags the changed decision and leaves the old instruction out of the brief. In the workspace, select **Resume** and switch from step `api` to step `search` or task `client` to compare ready and blocked work. Copy a brief to share only the relevant context. Review it before sharing.
-
-For a configured project, run `tracecraft resume` to find work directed to you. Use `tracecraft resume --step api --next-step client --json` to check a specific successor. See [how the checks work](docs/project-memory.md#check-before-resuming).
-
-In the workspace, open the September session citation and review the suggested decision. Use **Memory → api.units → Check impact** to see which handoffs rely on the decision. Stop the demo with Ctrl+C.
+In the workspace, select **Resume** and compare step `api` with task `client`.
+Open the September session citation and review the suggested decision. Use **Memory → api.units → Check impact** to see which handoffs rely on the decision. Stop the demo with Ctrl+C.
 
 In the CLI demo, a synthetic project reopens after 126 days. The API has shipped, the price unit has changed and two clients compete for the next task. The demo uses temporary files. Run `tracecraft demo --json` for the underlying data.
 
@@ -64,12 +85,14 @@ the responding provider and uses your account allowance. See the
 | [Delegation and review](docs/tasks.md) | Assign a task, link evidence to a commit and gate dependent work on approval. |
 | [Memory benchmark](docs/memory-benchmark.md) | Reproduce the 40 synthetic retrieval scenarios and see the misses. |
 | [Project memory and handoffs](docs/project-memory.md) | Complete a task in one agent and inspect the decision in another. |
-| [Claude Code and Codex plugins](docs/plugins.md) | Install from the checkout and try setup, resume, remember, handoff, team and replay. Includes portable skills for Hermes and OpenClaw. |
+| [Claude Code and Codex plugins](docs/plugins.md) | Install from GitHub and try setup, resume, remember, handoff, team and replay. Includes portable skills for Hermes and OpenClaw. |
 | [Read-only MCP](docs/mcp.md) | Two default tools and optional ranked recall with an offline demo. Included in the standard installation. |
 | [Session recording](docs/session-mirror.md) and [optional hooks](docs/hooks.md) | Preview exact session IDs, enable selected checkpoints and replay saved turns. |
 
+To test a source checkout, run `python -m pip install ./sdk` at the repository root.
 Check the installed CLI and the read-only MCP demo with `python -I scripts/verify_install.py`.
 Add `--host claude` or `--host codex` to test the plugin in a temporary profile.
+For an offline memory capture example, run `python -I benchmarks/capture_smoke.py`.
 Plugin installation leaves recording disabled. Only share reviewed content with agents and use private storage.
 
 <p align="center">
@@ -83,7 +106,7 @@ Plugin installation leaves recording disabled. Only share reviewed content with 
 For a private Hugging Face bucket, set a write-scoped HF_TOKEN in the environment and replace the example handle. For S3 see [Backends](#backends).
 
 ```bash
-python -m pip install './sdk[huggingface]'
+python -m pip install 'tracecraft-ai[huggingface]>=0.5.0'
 tracecraft init --backend hf --bucket YOUR_ACCOUNT/agent-sessions
 tracecraft session local --harness claude-code
 tracecraft session mirror --session-id SESSION_ID --dry-run
@@ -109,7 +132,7 @@ Harness matrix, storage formats, and redaction details → **[docs/session-mirro
 
 ## Try a two-agent review
 
-On macOS or Linux with Git and the SDK installed, run `python -I benchmarks/watch_smoke.py`.
+From a source checkout on macOS or Linux with Git and the SDK installed, run `python -I benchmarks/watch_smoke.py`.
 Two local processes use separate Git checkouts. The developer submits a change in
 dollars, the reviewer asks for cents, and the developer submits a new commit.
 The script verifies the final approval, measures both waits and checks for duplicate
@@ -241,7 +264,7 @@ Choose a destination for project records. The private search index stays on this
 | Backend | `init` flag | Notes |
 |---|---|---|
 | Local directory | `--backend local --bucket /absolute/private/archive` | POSIX, hard links and advisory locks |
-| HuggingFace Buckets | `--backend hf --bucket user/name` | browsable on the Hub; `pip install tracecraft-ai[huggingface]` |
+| HuggingFace Buckets | `--backend hf --bucket user/name` | browsable on the Hub; `pip install 'tracecraft-ai[huggingface]'` |
 | MinIO | `--endpoint http://localhost:9000` | recommended for local dev |
 | AWS S3 | `--endpoint https://s3.amazonaws.com` | |
 | Cloudflare R2 | `--endpoint https://<acct>.r2.cloudflarestorage.com` | zero egress fees |

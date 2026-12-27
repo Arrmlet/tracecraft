@@ -1,4 +1,4 @@
-# Tracecraft @VERSION@ local preview
+# Tracecraft @VERSION@ CLI and plugins
 
 Recover a handoff, verify a corrected decision and coordinate the next task.
 The demo uses synthetic data and needs no account or storage credentials.

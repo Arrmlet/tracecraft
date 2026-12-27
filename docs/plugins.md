@@ -5,6 +5,24 @@ checkout and coordinate work. The CLI handles storage. Install one integration
 per host. The plugin never installs the CLI, enables recording, changes client
 memory settings or registers an MCP server.
 
+## Install from GitHub
+
+Install the CLI in a Python 3.11+ environment and make sure the client can
+find `tracecraft` on PATH. Then choose one integration per host.
+
+```sh
+python3 -m pip install --upgrade 'tracecraft-ai>=0.5.0'
+tracecraft resume --demo
+```
+
+| Host | Commands |
+| --- | --- |
+| Claude Code | `claude plugin marketplace add Arrmlet/tracecraft` then `claude plugin install tracecraft@tracecraft-plugins` |
+| Codex | `codex plugin marketplace add Arrmlet/tracecraft` then `codex plugin add tracecraft@tracecraft-plugins` |
+| Agent Skills | `npx skills add Arrmlet/tracecraft --skill tracecraft` |
+
+This is a repository marketplace. No public directory listing is required.
+
 ## First run from a local checkout
 
 Use a reviewed checkout with Python 3.11+ and a virtual environment. From the
@@ -17,7 +35,7 @@ tracecraft --version
 tracecraft demo
 ```
 
-If you installed the supplied preview wheel, skip the source installation.
+If you installed the release wheel, skip the source installation.
 Check for version 0.5.0 or later. The demo uses temporary, synthetic records.
 It shows a finished API step, a correction from dollars to cents and two
 clients competing for the next step. A real bucket and credentials are unnecessary.
@@ -163,20 +181,6 @@ For the Hermes and OpenClaw installers, use the original command with
 and refuse unmanaged installations. For a copied skill, review local edits and move the previous `tracecraft` skill
 folder outside discovery paths before replacing it. Removing a skill does not
 delete recorded data or separately configured hooks, profiles or servers.
-
-### GitHub installation after release
-
-**Only after the marketplace files are on the default branch and the CLI version
-is available**, install the CLI with `python3 -m pip install 'tracecraft-ai>=0.5.0'`.
-Then choose one route for that host.
-
-| Host | After release |
-| --- | --- |
-| Claude Code | `claude plugin marketplace add Arrmlet/tracecraft` then `claude plugin install tracecraft@tracecraft-plugins` |
-| Codex | `codex plugin marketplace add Arrmlet/tracecraft` then `codex plugin add tracecraft@tracecraft-plugins` |
-| Agent Skills | `npx skills add Arrmlet/tracecraft --skill tracecraft` |
-
-This is a repository marketplace. No public directory listing is required.
 
 ### Maintainer checks in a full source checkout
 
