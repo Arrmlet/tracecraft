@@ -2,22 +2,22 @@
 
 **Shared memory and handoffs for coding agents.** Pick up work in a new session, check what changed, and ask another agent to review the exact commit.
 
-[CLI reference](docs/cli.md) · [Agent plugins](docs/plugins.md#install-from-github) · [MCP](docs/mcp.md) · [Personal library](docs/personal-library.md) · [Release notes](https://github.com/Arrmlet/tracecraft/releases)
+[CLI reference](docs/cli.md) · [Agent plugins](docs/plugins.md#install-from-github) · [MCP](docs/mcp.md) · [Personal library](docs/personal-library.md) · [Releases](https://github.com/Arrmlet/tracecraft/releases)
+
+**The commit still matches. The decision changed.** Your checkout client sends dollars. A reviewer updated the API contract to require integer cents.
+
+<img src="docs/assets/tracecraft-handoff.png" alt="The old client sends 19.99 dollars. The current API expects 1999 cents. Git matches, but api.units changed, so the demo returns VERIFY." width="860">
 
 ## Quickstart
 
-**The commit still matches. The decision changed.** Your last session left a checkout client that sends prices in dollars. A later review changed the recorded API contract to integer cents.
-
-Use a Python 3.11+ virtual environment on macOS or Linux. The demo uses synthetic data and runs offline without a model, account, or bucket.
+Use a Python 3.11+ virtual environment on macOS or Linux. This synthetic demo runs offline without a model, account, or bucket.
 
 ```sh
 python -m pip install --upgrade 'tracecraft-ai>=0.5.0'
 tracecraft resume --demo
 ```
 
-<img src="docs/assets/tracecraft-handoff.png" alt="The old client sends 19.99 dollars. The current API expects 1999 cents. Git matches, but api.units changed, so the demo returns VERIFY." width="860">
-
-Look for `VERIFY`. Tracecraft compares the handoff with Git and the current version of each linked decision. It shows the new rule and withholds the stale action from the brief. For example, on a $19.99 order the client should now send `1999`.
+Look for `VERIFY`. Tracecraft checks the Git revision and compares each linked decision with the version in the handoff. It shows the new rule and keeps the stale action out of the brief. In the illustration, a $19.99 order now requires `1999`.
 
 ## Check a handoff in a script
 
