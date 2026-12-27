@@ -157,6 +157,30 @@ def test_refresh_follows_only_live_selected_files_and_pauses():
     assert not app.api({"action": "search", "query": "Replacement"})["items"]
 
 
+def test_forget_while_refreshing_another_session_prevents_later_read(monkeypatch):
+    names = {"first", "second"}
+    for name in names:
+        rollout(name, "Before")
+    app, other = personal.Personal(), personal.Personal()
+    app.api(select(app, *names, follow=True))
+    for name in names:
+        rollout(name, "After")
+    original = personal._read
+    opened = []
+
+    def concurrent(name, row):
+        assert not opened, "The second source was removed before its read"
+        opened.append(row.sid)
+        (remaining,) = names - {row.sid}
+        other.api(dict(action="forget", source=f"codex/{remaining}"))
+        return original(name, row)
+
+    monkeypatch.setattr(personal, "_read", concurrent)
+    result = app.api({"action": "sync"})
+    assert result["updated"] == result["following"] == 1
+    assert len(opened) == len(result["skipped"]) == 1
+
+
 def test_concurrent_forget_cannot_be_undone_by_sync(monkeypatch):
     rollout("chosen", "First")
     app, other = personal.Personal(), personal.Personal()
@@ -233,3 +257,101 @@ def test_personal_cli_requires_exact_ids_and_validates_all_before_reading(monkey
     ):
         result = CliRunner().invoke(cli, args + fields)
         assert result.exit_code in (1, 2) and "session" in result.output.lower()
+
+
+def test_decision_source_survives_append_but_never_links_a_replaced_message():
+    path = rollout("chosen", "Send cents")
+    app = personal.Personal()
+    app.api(select(app, "chosen", follow=True))
+    (row,) = app.api(dict(action="read", source="codex/chosen"))["items"]
+    app.api(
+        dict(
+            action="save",
+            key="payments.unit",
+            value="Use integer cents",
+            ref=row["ref"],
+            check=row["check"],
+        )
+    )
+    (fact,) = app.api({"action": "home"})["decisions"]
+    ref = fact["source"]
+    assert ref.startswith(row["ref"] + "@")
+    rollout("chosen", "More context")
+    assert app.api({"action": "sync"})["updated"] == 1
+    found = app.api(dict(action="lookup", ref=ref))["items"]
+    assert [r["match"] for r in found] == [True, False]
+    assert "Send cents" in invoke("--personal", "library", "show", ref)
+    path.write_text(json.dumps(dict(role="assistant", content="Send dollars")) + "\n")
+    assert app.api({"action": "sync"})["updated"] == 1
+    assert library.lookup(app.cfg, row["ref"])[0]["body"] == "Send dollars"
+    assert not library.lookup(app.cfg, ref)
+    with pytest.raises(click.ClickException, match="changed"):
+        app.api(dict(action="lookup", ref=ref))
+    export = Path(app.api({"action": "export"})["index"]).parent
+    (note,) = export.glob("decision-*.md")
+    content = note.read_text()
+    assert "Use integer cents" in content and "Source message changed" in content
+    assert "[Open evidence]" not in content
+    assert app.api({"action": "home"})["decisions"] == [fact]
+
+
+def test_personal_home_keeps_unreviewed_candidates_out_of_saved_decisions():
+    notes = Path("notes.txt")
+    notes.write_text("Failure [writer.retry]: Retrying SQLite failed.\n")
+    args = ("--personal", "memory")
+    published = json.loads(invoke(*args, "capture", str(notes), "--publish", "--json"))
+    assert published["stored"] == 1
+    assert "Candidate failure" in invoke(*args, "recall", "SQLite")
+    app = personal.Personal()
+    assert not app.api({"action": "home"})["decisions"]
+    invoke(*args, "set", "writer.retry", "Use one queue")
+    (saved,) = app.api({"action": "home"})["decisions"]
+    assert saved["state"] == "confirmed" and saved["value"] == "Use one queue"
+
+
+def test_empty_personal_search_keeps_user_in_local_scope():
+    result = invoke("--personal", "library", "search", "nonexistent")
+    assert "personal library" in result and "library index" not in result
+
+
+@pytest.mark.parametrize("forget", [False, True])
+@pytest.mark.parametrize("visit_home", [False, True])
+def test_same_file_reimport_revokes_previous_refresh(monkeypatch, forget, visit_home):
+    rollout("chosen", "First")
+    app, other = personal.Personal(), personal.Personal()
+    app.api(select(app, "chosen", follow=True))
+    if forget:
+        other.api(dict(action="forget", source="codex/chosen"))
+    other.api(select(other, "chosen", follow=False))
+    if visit_home:
+        assert not app.api({"action": "home"})["items"][0]["following"]
+    rollout("chosen", "Private")
+    monkeypatch.setattr(personal, "_read", lambda *_: pytest.fail("Read after reimport"))
+    assert app.api({"action": "sync"})["following"] == 0
+    assert not app.api(dict(action="search", query="Private"))["items"]
+
+
+def test_cli_forget_and_identical_reimport_during_refresh(monkeypatch):
+    import subprocess
+
+    rollout("chosen", "First")
+    app = personal.Personal()
+    app.api(select(app, "chosen", follow=True))
+    discover = personal.discover
+
+    def concurrent(name):
+        # The watcher has started discovery. A second process reselects the
+        # same snapshot without follow, then the agent appends a new message.
+        command = [sys.executable, "-BI", "-m", "tracecraft.cli", "--personal", "library"]
+        args = ["--harness", "codex", "--session-id", "chosen"]
+        for action in ("forget", "import"):
+            subprocess.run([*command, action, *args], check=True, timeout=20)
+        rollout("chosen", "Private")
+        return discover(name)
+
+    monkeypatch.setattr(personal, "discover", concurrent)
+    monkeypatch.setattr(personal, "_read", lambda *_: pytest.fail("Read after revocation"))
+    result = app.api({"action": "sync"})
+    assert result["following"] == 0 and result["stopped"] == ["codex/chosen"]
+    assert not app.api(dict(action="search", query="Private"))["items"]
+    assert app.api(dict(action="search", query="First"))["items"]

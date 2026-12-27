@@ -85,7 +85,12 @@ def _display(rows, as_json):
     if as_json:
         click.echo(json.dumps(rows))
     elif not rows:
-        click.echo("No matches in the local snapshot. Run 'tracecraft library index' to refresh.")
+        if isinstance(load_config().get("_library_root"), Path):
+            click.echo("No matches in this personal library. Import or refresh selected sessions.")
+        else:
+            click.echo(
+                "No matches in the local snapshot. Run 'tracecraft library index' to refresh."
+            )
     else:
         for row in rows:
             click.echo(printable(f"{row['ref']} · {row['author']} · {row['created_at']}"))

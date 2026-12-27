@@ -110,7 +110,6 @@ def test_reject_unscoped_roots(monkeypatch, override):
     [
         ("claude-code", "CLAUDE_CONFIG_DIR", CLAUDE),
         ("codex", "CODEX_HOME", CODEX),
-        ("openclaw", "OPENCLAW_HOME", CLAW),
         ("openclaw", "OPENCLAW_STATE_DIR", CLAW),
     ],
 )
@@ -127,6 +126,56 @@ def test_explicit_absolute_home_and_selection_scope(name, var, relative, monkeyp
     monkeypatch.delenv(var)
     with pytest.raises(click.ClickException):
         sources.read(record)
+
+
+def test_openclaw_home_is_parent_and_state_dir_wins(monkeypatch):
+    home = Path.home() / "custom"
+    state = home / "explicit"
+    file(CLAW)
+    file(home / "agents/main/sessions/unrelated.jsonl")
+    default = file(home / CLAW)
+    work = file(home / ".openclaw-Work_1/agents/main/sessions/work.jsonl")
+    explicit = file(state / "agents/main/sessions/exact.jsonl")
+    monkeypatch.setenv("OPENCLAW_HOME", str(home))
+    monkeypatch.setenv("OPENCLAW_PROFILE", " DEFAULT ")
+    (first,) = sources.discover("openclaw")
+    assert first.path == default
+    monkeypatch.setenv("OPENCLAW_PROFILE", "Work_1")
+    (current,) = sources.discover("openclaw")
+    assert current.path == work and sources.read(current) == BODY
+    with pytest.raises(click.ClickException):
+        sources.read(first)
+    monkeypatch.setenv("OPENCLAW_STATE_DIR", str(state))
+    (chosen,) = sources.discover("openclaw")
+    assert chosen.path == explicit
+    with pytest.raises(click.ClickException):
+        sources.read(current)
+
+
+def test_openclaw_named_profile_under_normal_home(monkeypatch):
+    file(CLAW)
+    chosen = file(".openclaw-work/agents/main/sessions/work.jsonl")
+    monkeypatch.setenv("OPENCLAW_PROFILE", "work")
+    assert [r.path for r in sources.discover("openclaw")] == [chosen]
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("OPENCLAW_PROFILE", "../work"),
+        ("OPENCLAW_PROFILE", "-work"),
+        ("OPENCLAW_PROFILE", "x" * 65),
+        ("OPENCLAW_HOME", "/"),
+        ("OPENCLAW_HOME", "relative"),
+        ("OPENCLAW_STATE_DIR", "/tmp/../state"),
+        ("OPENCLAW_STATE_DIR", "/"),
+    ],
+)
+def test_openclaw_invalid_scope_never_falls_back_to_default(monkeypatch, key, value):
+    file(CLAW)
+    monkeypatch.setenv(key, value)
+    with pytest.raises(click.ClickException):
+        sources.discover("openclaw")
 
 
 def test_skip_non_regular_links_and_links_to_other_projects():

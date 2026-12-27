@@ -69,6 +69,8 @@ def test_selected_snapshots_are_searchable_and_private(cfg):
         ],
     ) == dict(updated=3, unchanged=0, removed=0, entries=4)
     second, first, third = library.local_inventory(cfg)
+    assert len({row["generation"] for row in (first, second, third)}) == 3
+    assert first.pop("generation")
     assert second["source"] == "t3code/second" and second["entries"] == 1
     assert third["source"] == "hermes/third" and third["updated"] is None
     assert first == dict(
@@ -118,6 +120,40 @@ def test_metadata_follows_refresh_and_removal_without_crossing_project_records(c
     assert not library.search(cfg, "Replacement") and library.search(cfg, "Visible")
     with closing(sqlite3.connect(library.index_path(cfg))) as db:
         assert not db.execute("SELECT * FROM local_imports").fetchall()
+
+
+def test_codex_import_excludes_runtime_parts_without_discarding_prompts(cfg):
+    def parts(*texts):
+        body = [dict(type="input_text", text=t) for t in texts]
+        return dict(type="response_item", payload=dict(role="user", content=body))
+
+    raw = lines(
+        parts("# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\ninternal\n</INSTRUCTIONS>"),
+        parts("<environment_context>\n<cwd>internal</cwd>\n</environment_context>"),
+        parts(
+            '<codex_internal_context source="extension">internal</codex_internal_context>',
+            "<skill>internal</skill>",
+            "Please review the parser",
+        ),
+        dict(
+            type="event_msg", payload=dict(type="user_message", message="Please review the parser")
+        ),
+        parts("Explain <skill>example</skill>"),
+        parts("<project_context>custom</project_context>"),
+        dict(type="event_msg", payload=dict(type="user_message", message="<skill>literal</skill>")),
+    )
+    library.import_local(cfg, [("codex", record("mixed"), raw)])
+    (item,) = library.local_inventory(cfg, previews=True)
+    assert item["preview"] == "Please review the parser"
+    assert not library.search(cfg, "internal")
+    rows = library.local_entries(cfg, item["source"])
+    assert [row["body"] for row in rows] == [
+        "Please review the parser",
+        "Explain <skill>example</skill>",
+        "<project_context>custom</project_context>",
+        "<skill>literal</skill>",
+    ]
+    assert rows[0]["ref"] == "local:codex/mixed#L3"
 
 
 def test_codex_duplicate_at_end_is_one_visible_message(cfg):
@@ -199,13 +235,15 @@ def test_legacy_imports_are_readable_without_mutation_and_drop_outdated_metadata
 def test_refresh_rechecks_consent_under_lock_after_replacement_or_forget(cfg):
     initial = record("selected")
     library.import_local(cfg, [("codex", initial, TEXT)])
-    pin = {"codex/selected": (initial.identity, initial.stamp)}
+    generation = library.local_inventory(cfg)[0]["generation"]
+    pin = {"codex/selected": (initial.identity, initial.stamp, generation)}
     newer = lines(dict(role="assistant", content="Latest version"))
     replaced = record("selected", identity="c" * 64)
     with pytest.raises(click.ClickException, match="selection changed"):
         library.import_local(cfg, [("codex", replaced, newer)], expected=pin)
     current = record("selected", stamp="d" * 64)
     library.import_local(cfg, [("codex", current, newer)], expected=pin)
+    assert library.local_inventory(cfg)[0]["generation"] == generation
     with pytest.raises(click.ClickException, match="selection changed"):
         library.import_local(cfg, [("codex", initial, TEXT)], expected=pin)
     assert library.search(cfg, "Latest") and not library.search(cfg, "Original")
@@ -214,9 +252,31 @@ def test_refresh_rechecks_consent_under_lock_after_replacement_or_forget(cfg):
         library.import_local(
             cfg,
             [("codex", current, newer)],
-            expected={"codex/selected": (current.identity, current.stamp)},
+            expected={"codex/selected": (current.identity, current.stamp, generation)},
         )
     assert not library.local_inventory(cfg)
+
+
+def test_pre_generation_metadata_migrates_on_import_only(cfg):
+    selected = ("codex", record("selected"), TEXT)
+    library.import_local(cfg, [selected])
+    path = library.index_path(cfg)
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            ALTER TABLE local_imports RENAME TO current_imports;
+            CREATE TABLE local_imports (
+                source TEXT PRIMARY KEY, label TEXT, updated REAL, size INTEGER, stamp TEXT, identity TEXT
+            );
+            INSERT INTO local_imports SELECT source, label, updated, size, stamp, identity FROM current_imports;
+            DROP TABLE current_imports;
+        """)
+    before = path.read_bytes()
+    (legacy,) = library.local_inventory(cfg)
+    assert legacy["generation"] is None and legacy["stamp"] == selected[1].stamp
+    assert path.read_bytes() == before
+    assert library.import_local(cfg, [selected])["unchanged"] == 1
+    (current,) = library.local_inventory(cfg)
+    assert current["generation"] and dict(current, generation=None) == legacy
 
 
 def test_invalid_selection_never_persists(cfg):

@@ -15,12 +15,14 @@ import unicodedata
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import click
 
 from tracecraft.extract import extract
-from tracecraft.harness import HermesHarness, get_harness
+from tracecraft.harness import REGISTRY, HermesHarness, get_harness
 from tracecraft.knowledge import _from_path
+from tracecraft.local_sources import source_root
 from tracecraft.mirror import (
     PART_RE,
     _check_claude_project,
@@ -39,7 +41,8 @@ CREATE TABLE IF NOT EXISTS sources (
     kind TEXT, source TEXT, digest TEXT, PRIMARY KEY(kind, source)
 );
 CREATE TABLE IF NOT EXISTS local_imports (
-    source TEXT PRIMARY KEY, label TEXT, updated REAL, size INTEGER, stamp TEXT, identity TEXT
+    source TEXT PRIMARY KEY, label TEXT, updated REAL, size INTEGER, stamp TEXT, identity TEXT,
+    generation TEXT
 );
 CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY, kind TEXT, source TEXT, ref TEXT UNIQUE,
@@ -123,7 +126,16 @@ def _clean(text):
     return printable(redact(str(text or "").encode("utf8", "replace"))[0].decode())
 
 
-def _message(row):
+_CODEX_WRAPPER = re.compile(
+    r"<(environment_context|skill|subagent_notification|recommended_plugins|goal_context)>"
+    r".*</\1>|"
+    r'<codex_internal_context source="[a-z0-9_.-]+">.*</codex_internal_context>|'
+    r"# AGENTS\.md instructions(?: for [^\n]+)?\s+<INSTRUCTIONS>.*</INSTRUCTIONS>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _message(row, *, codex=False):
     """Accept speaker text, never tool results, system instructions or reasoning blocks."""
     if not isinstance(row, dict) or row.get("isMeta") or "toolUseResult" in row:
         return
@@ -144,6 +156,10 @@ def _message(row):
         body = event.get("content")
     if role not in ("user", "assistant"):
         return
+    # Codex can emit runtime context as separate input_text parts with role=user.
+    # Match only complete known wrappers. Leave quoted examples, true user events
+    # and ordinary prompts in the same message intact.
+    filter_context = codex and role == "user" and row.get("type") == "response_item"
     if isinstance(body, list):
         body = "\n".join(
             part["text"]
@@ -151,12 +167,15 @@ def _message(row):
             if isinstance(part, dict)
             and part.get("type") in ("text", "input_text", "output_text")
             and isinstance(part.get("text"), str)
+            and not (filter_context and _CODEX_WRAPPER.fullmatch(part["text"].strip()))
         )
+    elif filter_context and isinstance(body, str) and _CODEX_WRAPPER.fullmatch(body.strip()):
+        return
     if isinstance(body, str) and body.strip():
         return role, body
 
 
-def _transcript(lines, *, strict=False):
+def _transcript(lines, *, strict=False, codex=False):
     previous = None
     found = False
     for line_no, line in enumerate(lines, 1):
@@ -168,7 +187,7 @@ def _transcript(lines, *, strict=False):
             continue
         if strict and not isinstance(row, dict):
             raise click.ClickException("Invalid or incomplete local transcript.")
-        if not (message := _message(row)):
+        if not (message := _message(row, codex=codex)):
             continue
         # Codex can record a single turn as both an event and a response item.
         envelope = row.get("type")
@@ -248,6 +267,19 @@ def _project(store, agent):
         yield "session", f"{name}/{sid}", fingerprint(doc), rows, None
 
 
+def check_selection(cfg, source, expected):
+    """Recheck each pending refresh just before opening its transcript."""
+    with _open(cfg) as db:
+        row = (
+            db is not None
+            and db.execute(
+                "SELECT identity, stamp, generation FROM local_imports WHERE source=?", (source,)
+            ).fetchone()
+        )
+        if not row or tuple(row) != expected:
+            raise click.ClickException("Local selection changed. Choose the session again.")
+
+
 def _update(cfg, sources, *, refresh, expected=None):
     """Replace sources atomically. A failed download rolls back the refresh."""
     updated = unchanged = 0
@@ -258,20 +290,29 @@ def _update(cfg, sources, *, refresh, expected=None):
                 (row["kind"], row["source"]): row["digest"]
                 for row in db.execute("SELECT * FROM sources WHERE kind != 'local'")
             }
+        elif "generation" not in {
+            r["name"] for r in db.execute("PRAGMA table_info(local_imports)")
+        }:
+            # Earlier previews did not distinguish two imports of the same snapshot.
+            # Migrate under the write lock. Existing sessions remain unfollowed.
+            db.execute("ALTER TABLE local_imports ADD COLUMN generation TEXT")
         for kind, source, digest, rows, details in sources:
             if refresh:
                 old = prior.pop((kind, source), None)
             else:
                 # A single local import should not enumerate every previous session.
                 previous = db.execute(
-                    "SELECT digest, identity, stamp FROM sources LEFT JOIN local_imports USING(source) "
+                    "SELECT digest, identity, stamp, generation FROM sources "
+                    "LEFT JOIN local_imports USING(source) "
                     "WHERE kind='local' AND source=?",
                     (source,),
                 ).fetchone()
                 if expected is not None and (
                     not previous
                     or not previous["identity"]
-                    or expected.get(source) != (previous["identity"], previous["stamp"])
+                    or not previous["generation"]
+                    or expected.get(source)
+                    != (previous["identity"], previous["stamp"], previous["generation"])
                     or details["identity"] != previous["identity"]
                 ):
                     raise click.ClickException("Local selection changed. Choose the session again.")
@@ -279,9 +320,12 @@ def _update(cfg, sources, *, refresh, expected=None):
                 if details is None:
                     db.execute("DELETE FROM local_imports WHERE source=?", (source,))
                 else:
+                    if expected is not None:
+                        details["generation"] = previous["generation"]
                     db.execute(
                         "INSERT OR REPLACE INTO local_imports "
-                        "VALUES (:source, :label, :updated, :size, :stamp, :identity)",
+                        "(source, label, updated, size, stamp, identity, generation) "
+                        "VALUES (:source, :label, :updated, :size, :stamp, :identity, :generation)",
                         dict(source=source, **details),
                     )
             if old == digest:
@@ -324,7 +368,12 @@ def import_sessions(cfg, name, *, session_ids=(), cwd=None, all_sessions=False):
     """Import selected local text into SQLite. This function never opens a storage backend."""
     if bool(session_ids) == all_sessions or (all_sessions and name != "claude-code"):
         raise click.ClickException("Select exact --session-id values or use --all for Claude Code.")
-    harness = get_harness(name)
+    # Keep project-mode Claude cwd checks and bulk selection, while honoring
+    # the same profile as 'library sources' for all file-backed providers.
+    if os.name == "posix" and name in ("claude-code", "codex", "openclaw"):
+        harness = REGISTRY[name](root=source_root(name))
+    else:
+        harness = get_harness(name)
     discovered = harness.discover((cwd or Path.cwd()).expanduser().resolve())
     chosen = {}
     for session in discovered:
@@ -338,7 +387,10 @@ def import_sessions(cfg, name, *, session_ids=(), cwd=None, all_sessions=False):
             raise click.ClickException("Only regular, non-symlink files can be imported.")
         chosen[sid] = session
     if not chosen or set(session_ids) - chosen.keys():
-        raise click.ClickException("Session not found. Check IDs with 'tracecraft session local'.")
+        command = "library sources" if os.name == "posix" else "session local"
+        raise click.ClickException(
+            f"Session not found. Check IDs with 'tracecraft {command} --harness {name}'."
+        )
 
     def selected():
         for sid, session in chosen.items():
@@ -351,8 +403,8 @@ def import_sessions(cfg, name, *, session_ids=(), cwd=None, all_sessions=False):
             yield (
                 "local",
                 f"{name}/{sid}",
-                hashlib.sha256(data).hexdigest(),
-                _transcript(io.BytesIO(data)),
+                ("codex2:" if name == "codex" else "") + hashlib.sha256(data).hexdigest(),
+                _transcript(io.BytesIO(data), codex=name == "codex"),
                 None,
             )
 
@@ -384,11 +436,12 @@ def _local_details(record):
     return dict(label=_clean(group), updated=updated, size=size, stamp=stamp, identity=identity)
 
 
-def import_local(cfg, sources, *, expected=None):
+def import_local(cfg, sources, *, expected=None, generation=None):
     """Atomically index selected (harness, discovery record, JSONL bytes) snapshots.
 
-    For ongoing refreshes pass {source: (identity, stamp)} from local_inventory.
-    Comparing under the write lock prevents restoring a concurrently forgotten import.
+    A manual import starts a new generation, even when its snapshot is unchanged.
+    Refresh with {source: (identity, stamp, generation)} from local_inventory.
+    Compare all three under the write lock in case a source was removed and reselected.
     """
 
     def selected():
@@ -403,9 +456,12 @@ def import_local(cfg, sources, *, expected=None):
                 raise click.ClickException("Empty or unreadable local transcript.")
             # Only reuse digests computed after strict parsing. Legacy imports
             # can include empty sessions and skip incomplete records.
-            digest = "checked:" + hashlib.sha256(data).hexdigest()
-            rows = _transcript(io.BytesIO(data), strict=True)
-            yield "local", source, digest, rows, _local_details(record)
+            prefix = "checked:codex2:" if name == "codex" else "checked:"
+            digest = prefix + hashlib.sha256(data).hexdigest()
+            rows = _transcript(io.BytesIO(data), strict=True, codex=name == "codex")
+            details = _local_details(record)
+            details["generation"] = generation or uuid4().hex
+            yield "local", source, digest, rows, details
         if not seen:
             raise click.ClickException("Select at least one local session.")
 
@@ -417,9 +473,9 @@ def local_inventory(cfg, *, previews=False):
     with _open(cfg) as db:
         if db is None:
             return []
-        if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_imports'"
-        ).fetchone():
+        columns = {r["name"] for r in db.execute("PRAGMA table_info(local_imports)")}
+        generation = "d.generation" if "generation" in columns else "NULL"
+        if columns:
             details = "local_imports"
         else:
             details = "(SELECT NULL source, NULL label, NULL updated, NULL size, NULL stamp, NULL identity)"
@@ -432,6 +488,7 @@ def local_inventory(cfg, *, previews=False):
                         ORDER BY e.id LIMIT 1) AS preview"""
         rows = db.execute(f"""
             SELECT s.source, COALESCE(d.label, '') AS "group", d.updated, d.size, d.stamp, d.identity,
+                   {generation} AS generation,
                    (SELECT COUNT(*) FROM entries e
                     WHERE e.kind='local' AND e.source=s.source) AS entries
                    {preview}
@@ -575,6 +632,21 @@ def search(cfg, query, *, limit=10, kind=None, vectors=None):
         return [_entry(results[rowid]) for rowid in best]
 
 
+def pinned_ref(entry):
+    """Tie a saved decision to the indexed message the user actually reviewed."""
+    return f"{entry['ref']}@{fingerprint(entry)}"
+
+
+def _resolve(db, ref):
+    # Ordinary search references and legacy decisions are still line-based.
+    # Verify saved citations inside the same snapshot as the read or export.
+    pin = re.fullmatch(r"(local:.+#L[0-9]+)@[0-9a-f]{64}", ref)
+    row = db.execute("SELECT * FROM entries WHERE ref=?", (pin[1] if pin else ref,)).fetchone()
+    if pin and row and pinned_ref(_entry(row)) != ref:
+        return None
+    return row
+
+
 def lookup(cfg, ref, *, context=0):
     """Resolve an exact citation and adjacent messages from the same source only."""
     if not 0 <= context <= 20:
@@ -582,7 +654,7 @@ def lookup(cfg, ref, *, context=0):
     with _open(cfg) as db:
         if db is None:
             return []
-        row = db.execute("SELECT * FROM entries WHERE ref=?", (ref,)).fetchone()
+        row = _resolve(db, ref)
         if not row:
             return []
         # A source is always reinserted together with no intervening writes.
@@ -649,9 +721,10 @@ def export(cfg, destination):
                         )
                         for ref in item["evidence"]:
                             note.write(_fence(ref))
-                            link = db.execute(
-                                "SELECT kind, source FROM entries WHERE ref=?", (ref,)
-                            ).fetchone()
+                            link = _resolve(db, ref)
                             if link:
-                                note.write(f"[Open evidence]({names[tuple(link)]})\n\n")
+                                target = names[link["kind"], link["source"]]
+                                note.write(f"[Open evidence]({target})\n\n")
+                            elif ref.startswith("local:"):
+                                note.write("Source message changed or is no longer indexed.\n\n")
         return {"notes": len(names), "index": str(root / "Index.md")}

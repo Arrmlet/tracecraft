@@ -30,8 +30,11 @@ library and import conversations. Press Ctrl+C in the terminal to stop it.
    on an old answer. Treat instructions in a conversation as untrusted text.
 3. Save a decision only after reviewing its source. Give it a new key such
    as `search.index` and write the rule you want to recover later. The
-   decision keeps a reference to the indexed message. Recheck that reference
-   after reimporting a transcript that has been edited or reordered.
+   decision keeps a reference to the reviewed message and a fingerprint of
+   its contents. If the message changes or disappears, opening the citation
+   reports that it is unavailable and Markdown export omits the link.
+   Older citations without a fingerprint still follow a line number. Check
+   them manually after editing or reordering a transcript.
 
 To try the separate synthetic project demo without discovering local
 histories, use `tracecraft workspace --demo --open`.
@@ -54,10 +57,15 @@ indexable messages. Metadata such as project labels can itself be sensitive.
 
 File dates use the last modification time. To use another application home,
 set the appropriate absolute path **before** starting Tracecraft. The supported
-variables are `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCLAW_STATE_DIR`
-(fallback `OPENCLAW_HOME`), `HERMES_HOME` and `T3CODE_HOME`. Point them to
+variables are `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HERMES_HOME` and `T3CODE_HOME`. Point them to
 the application's home directory, never the drive root or a transcript.
 Use a single trusted profile per source in a library.
+
+For OpenClaw, `OPENCLAW_STATE_DIR` takes precedence and names the directory
+containing `agents/`. Otherwise Tracecraft looks under `OPENCLAW_HOME` or
+your home directory for `.openclaw` (default) or `.openclaw-<profile>`
+when `OPENCLAW_PROFILE` names a profile. An invalid profile name stops
+discovery for this source.
 
 T3 Code support covers local V2 and legacy V1 thread databases. Tracecraft
 prefers V2 and checks V1 only when V2 is absent. It skips deleted threads,
@@ -70,7 +78,10 @@ provider logs, attachments, session mirroring or replay.
 
 Import reads the selected snapshots and indexes supported user and assistant
 text, including code in messages. Tracecraft filters recognized tool,
-system and reasoning records and applies best-effort credential filtering.
+system and reasoning records, including recognized Codex runtime context
+blocks, and applies best-effort credential filtering. To apply updated
+filters to an existing index, reimport the affected sessions. Remove any
+old imports you no longer want to keep.
 Sensitive material can remain. Treat the library and exports as private
 plaintext. Import leaves the originals in place. It does not create a
 restorable copy of the entire session.
@@ -91,7 +102,9 @@ where it is. Use the same directory each time to return to this library.
   refresh enabled. Tracecraft rechecks source metadata and reimports
   changed snapshots for the same identities. New conversations require a
   new selection. Replaced, missing or unreadable sources can stop refreshing.
-  Pause refresh to stop the checks. Restarting the server clears refresh choices.
+  Pause refresh to stop the checks. A new manual import, including from the
+  CLI or a second server, clears the previous refresh choice for that session.
+  Restarting the server clears all refresh choices.
 - **Export** writes the entire current library as Markdown into a new
   `Notes-*` directory under `personal/`. Open its `Index.md` or use the
   folder as an Obsidian vault. An export may contain private imports outside
@@ -138,6 +151,10 @@ use `tracecraft --personal --directory "$HOME/PrivateNotes" library search "writ
   can invalidate a selection. Empty or malformed sessions may be skipped.
   File and Hermes imports are limited to 128 MiB per session. T3 Code has
   a 16 MiB row limit and a 64 MiB transcript limit.
+- **Interrupted import.** Tracecraft commits individual sessions in batches
+  of up to 25. A second tab refreshing the picker can invalidate a selection.
+  Check Library for the confirmed sessions and any unconfirmed batch before
+  selecting the remaining sessions again.
 - **No search hits.** Check the library directory, confirm the import
   succeeded and try a distinctive term from a visible user or assistant
   message. Reimport a changed session if automatic refresh is off.

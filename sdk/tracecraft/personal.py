@@ -93,12 +93,17 @@ class Personal:
         self._choices = []
         self._following = {}
 
+    def _follows(self, row):
+        # An exact file can be forgotten and then imported again by another
+        # process between polls. Consent belongs to the original selection.
+        return self._following.get(row["source"]) == (row["identity"], row["generation"])
+
     def _home(self):
         rows = library.local_inventory(self.cfg, previews=True)
         self._following = {
-            row["source"]: row["identity"]
+            row["source"]: (row["identity"], row["generation"])
             for row in rows
-            if row["identity"] and self._following.get(row["source"]) == row["identity"]
+            if self._follows(row)
         }
         items = [
             dict(
@@ -113,7 +118,8 @@ class Personal:
             for r in rows
         ]
         facts, warnings = consolidate(self.store, overview=True)
-        return dict(items=items, decisions=facts, warnings=warnings, providers=PROVIDERS)
+        confirmed = [r for r in facts if r["state"] == "confirmed"]
+        return dict(items=items, decisions=confirmed, warnings=warnings, providers=PROVIDERS)
 
     def _scan(self):
         self._ticket = secrets.token_urlsafe(24)
@@ -169,16 +175,22 @@ class Personal:
         for name, record in batch:
             key = f"{name}/{record.sid}"
             try:
+                expected = None
+                if previous is None:
+                    generation = uuid4().hex
+                else:
+                    generation = previous[key]["generation"]
+                    expected = {key: (record.identity, previous[key]["stamp"], generation)}
+                    library.check_selection(self.cfg, key, expected[key])
                 data = _read(name, record)
-                args = {}
-                if previous is not None:
-                    args["expected"] = {key: (record.identity, previous[key]["stamp"])}
-                report = library.import_local(self.cfg, [(name, record, data)], **args)
+                report = library.import_local(
+                    self.cfg, [(name, record, data)], expected=expected, generation=generation
+                )
             except _STORAGE_ERRORS:
                 result["skipped"].append(key)
                 continue
             if follow:
-                self._following[key] = record.identity
+                self._following[key] = (record.identity, generation)
             else:
                 self._following.pop(key, None)
             result["updated"] += report["updated"]
@@ -188,25 +200,31 @@ class Personal:
     def _sync(self):
         # Refresh consent is limited to successfully imported identities in this process.
         # Never follow new sessions, even in an explicitly selected group.
+        current = {}
+        for name in sorted({key.partition("/")[0] for key in self._following}):
+            try:
+                records = discover(name)
+            except _STORAGE_ERRORS:
+                continue
+            for record in records:
+                key = f"{name}/{record.sid}"
+                if key in self._following:
+                    current[key] = record
+        # A separate CLI or browser may revoke consent during discovery. Recheck
+        # before opening any messages and again under the index write lock.
         rows = {
             r["source"]: r
             for r in library.local_inventory(self.cfg)
-            if r["identity"] and self._following.get(r["source"]) == r["identity"]
+            if self._follows(r)
+            and r["source"] in current
+            and current[r["source"]].identity == r["identity"]
         }
-        found, pending = set(), []
-        for name in sorted({key.partition("/")[0] for key in rows}):
-            try:
-                current = discover(name)
-            except _STORAGE_ERRORS:
-                continue
-            for record in current:
-                key = f"{name}/{record.sid}"
-                if key not in rows or record.identity != rows[key]["identity"]:
-                    continue
-                found.add(key)
-                if record.stamp != rows[key]["stamp"]:
-                    pending.append((name, record))
-        stopped = sorted(self._following.keys() - found)
+        pending = [
+            (current[key].name, current[key])
+            for key, row in rows.items()
+            if current[key].stamp != row["stamp"]
+        ]
+        stopped = sorted(self._following.keys() - rows.keys())
         for key in stopped:
             self._following.pop(key)
         result = self._apply(pending, True, previous=rows)
@@ -230,7 +248,9 @@ class Personal:
         )
         require(not self.store.exists(memory_path(key)), "Key already in use. Choose a new key.")
         try:
-            remember(self.store, "me", key, value, source=ref, create_only=True)
+            remember(
+                self.store, "me", key, value, source=library.pinned_ref(rows[0]), create_only=True
+            )
         except PreconditionFailed as exc:
             raise click.ClickException("Key already in use. Choose a new key.") from exc
         library.index(self.store, self.cfg)
@@ -253,8 +273,16 @@ class Personal:
             return {"items": library.search(self.cfg, data["query"], kind="local", limit=50)}
         if action == "lookup":
             rows = library.lookup(self.cfg, data["ref"], context=2)
-            require(rows and rows[0]["kind"] == "local", "This message is no longer indexed.")
-            return {"items": [_entry(r) for r in rows]}
+            require(
+                rows and rows[0]["kind"] == "local",
+                "The source message changed or is no longer indexed.",
+            )
+            return {
+                "items": [
+                    dict(_entry(r), match=data["ref"] in (r["ref"], library.pinned_ref(r)))
+                    for r in rows
+                ]
+            }
         if action == "read":
             rows = library.local_entries(self.cfg, data["source"], offset=data.get("offset", 0))
             return {"items": [_entry(r) for r in rows]}

@@ -22,10 +22,9 @@ from tracecraft.local import _open_dir
 _MAX_BYTES = 128 * 1024 * 1024
 _CHANGED = "Local session changed or is unsafe. Refresh the list and select it again."
 _HOMES = {
-    "claude-code": (("CLAUDE_CONFIG_DIR",), ".claude", "projects"),
-    "codex": (("CODEX_HOME",), ".codex", "sessions"),
-    "hermes": (("HERMES_HOME",), ".hermes", "state.db"),
-    "openclaw": (("OPENCLAW_STATE_DIR", "OPENCLAW_HOME"), ".openclaw", "agents"),
+    "claude-code": ("CLAUDE_CONFIG_DIR", ".claude", "projects"),
+    "codex": ("CODEX_HOME", ".codex", "sessions"),
+    "hermes": ("HERMES_HOME", ".hermes", "state.db"),
 }
 _ID = re.compile(r"[\w-][\w.-]{0,254}")
 _LAYOUT = {
@@ -52,15 +51,37 @@ class Record:
     path: Path = field(repr=False)
 
 
-def _root(name):
-    if os.name != "posix" or name not in _HOMES:
-        raise click.ClickException("Unsupported local session source.")
-    overrides, default, leaf = _HOMES[name]
-    override = next((os.environ[key] for key in overrides if os.environ.get(key)), None)
-    base = Path(override) if override else Path.home() / default
+def _checked_base(base):
     if base.anchor != "/" or base.parent == base or ".." in base.parts:
         raise click.ClickException("Choose an absolute application directory without traversal.")
-    return base / leaf
+    return base
+
+
+def _openclaw_state():
+    # OpenClaw's home is the parent of a profile. Only STATE_DIR names the profile itself.
+    state = os.environ.get("OPENCLAW_STATE_DIR", "").strip()
+    if state:
+        return _checked_base(Path(state))
+    override = os.environ.get("OPENCLAW_HOME", "").strip()
+    home = _checked_base(Path(override) if override else Path.home())
+    profile = os.environ.get("OPENCLAW_PROFILE", "").strip()
+    if not profile or profile.lower() == "default":
+        return home / ".openclaw"
+    # Never silently substitute the default profile for an invalid name.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", profile):
+        raise click.ClickException("Invalid OpenClaw profile name.")
+    return home / f".openclaw-{profile}"
+
+
+def source_root(name):
+    """Resolve the same application profile for discovery and local library imports."""
+    if os.name != "posix" or (name != "openclaw" and name not in _HOMES):
+        raise click.ClickException("Unsupported local session source.")
+    if name == "openclaw":
+        return _openclaw_state() / "agents"
+    key, default, leaf = _HOMES[name]
+    override = os.environ.get(key)
+    return _checked_base(Path(override) if override else Path.home() / default) / leaf
 
 
 def _hash(*fields):
@@ -295,7 +316,7 @@ def _hermes_bytes(record, path):
 
 def discover(name: str) -> list[Record]:
     """List session metadata under a single known root. Never choose between duplicate IDs."""
-    root = _root(name)
+    root = source_root(name)
     records = {}
     try:
         source = _hermes(root) if name == "hermes" else _files(name, root)
@@ -310,7 +331,7 @@ def discover(name: str) -> list[Record]:
 
 def read(record: Record) -> bytes:
     """Read only a selected snapshot. A stale or replaced source requires a new selection."""
-    root = _root(record.name)
+    root = source_root(record.name)
     try:
         if record.name == "hermes":
             return _hermes_bytes(record, root)

@@ -38,8 +38,11 @@ or hide objects from another person with storage access.
 
 ## Find previous work
 
-Start with `tracecraft session local --harness codex`. Select a session you are
-authorized to read. Import copies user and assistant text into your private
+Start with `tracecraft library sources --harness codex` on macOS or Linux.
+Discovery and library import use the same [agent profile settings](personal-library.md#what-discovery-reads).
+Claude Code imports in a project still check the working directory.
+Select a session you are authorized to read.
+Import copies user and assistant text into your private
 local search index. It does not upload or back up the original transcript.
 Use [session mirroring](session-mirror.md) separately for archival replay.
 

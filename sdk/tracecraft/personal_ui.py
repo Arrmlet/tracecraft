@@ -524,27 +524,49 @@ $('submit').onclick=()=>run(async()=>{
   progress.hidden=$('stop').hidden=$('stop').disabled=false;
   $('submit').disabled=$('clear').disabled=$('follow').disabled=$('rescan').disabled=true;
   document.querySelector('.sources').inert=true;
-  let done=0, skipped=[];
+  let done=0, skipped=[], pending=0, interrupted;
   try {
     while (!stop && done<choices.length) {
       const batch=choices.slice(done,done+25);
       $('submit').textContent='Importing '+fmt(done)+' of '+fmt(choices.length)+'…';
+      pending=batch.length;
       const result=await api('import',{ticket:scan.ticket,choices:batch,follow});
-      done+=batch.length;
       skipped.push(...result.skipped);
+      done+=batch.length;
+      pending=0;
       progress.value=done;
     }
+  } catch (error) {
+    interrupted=error;
   } finally {
     document.querySelector('.sources').inert=false;
     $('follow').checked=false;
     $('rescan').disabled=$('follow').disabled=false;
     $('stop').hidden=progress.hidden=true;
+    // A consumed ticket cannot safely be retried, even if the response was lost.
+    selection.clear();
+    picked();
+    scan=null;
+    checks=[];
+    $('tree').replaceChildren();
+    $('summary').textContent='Refresh to choose sessions again.';
+    $('hint').textContent='';
     $('submit').textContent='Refresh to select again';
   }
-  await navigate('library');
-  message('notice',plural(done-skipped.length,'session')+' indexed.'+
-    (done<choices.length?' Stopped before '+plural(choices.length-done,'session')+'.':'')+
-    (skipped.length?' Skipped '+fmt(skipped.length)+' changed, empty, oversized or unreadable sessions. Refresh to retry. '+skipped.slice(0,3).join(', '):''));
+  const remaining=choices.length-done-pending;
+  const indexed=plural(done-skipped.length,'session');
+  const summary=(pending?'Import confirmed for '+indexed+'.':indexed+' indexed.')+
+    (skipped.length?' Skipped '+fmt(skipped.length)+' changed, empty, oversized or unreadable sessions. Refresh to retry. '+skipped.slice(0,3).join(', '):'')+
+    (pending?' No confirmation for the last batch of '+plural(pending,'session')+'. Check Library before retrying.':'')+
+    (remaining?' '+plural(remaining,'session')+' left unprocessed.':'');
+  try {
+    await navigate('library');
+  } catch (error) {
+    message('notice',summary+' Could not reload Library. Reconnect and open Library to check the results.');
+    throw interrupted || error;
+  }
+  message('notice',summary);
+  if(interrupted) throw interrupted;
 });
 
 function confirmed(title, description, label, action, cls='primary') {
@@ -620,7 +642,7 @@ function entry(row, match) {
 }
 async function context(ref) {
   const {items}=await api('lookup',{ref});
-  modal('Message in context',...items.map(row=>entry(row,row.ref===ref)));
+  modal('Message in context',...items.map(row=>entry(row,row.match)));
   $('content').querySelector('.match')?.scrollIntoView({block:'center'});
 }
 async function conversation(item) {
@@ -663,8 +685,12 @@ function decisions() {
   if(!home.decisions.length) panel.append(el('p','empty','Open a message in Library and choose Save a decision to keep a rule with its source.'));
   for(const fact of home.decisions) {
     const row=el('article','fact',el('code','',fact.key),el('p','body',fact.value));
-    if(fact.source?.startsWith('local:')) row.append(button('Open source message',()=>run(()=>context(fact.source)),'link'));
-    else if(fact.source) row.append(el('small','',fact.source));
+    if(fact.source?.startsWith('local:')) {
+      if(!/@[0-9a-f]{64}$/.test(fact.source)) {
+        row.append(el('small','','Older line reference. Verify the text if the transcript has changed.'));
+      }
+      row.append(button('Open source message',()=>run(()=>context(fact.source)),'link'));
+    } else if(fact.source) row.append(el('small','',fact.source));
     panel.append(row);
   }
 }
