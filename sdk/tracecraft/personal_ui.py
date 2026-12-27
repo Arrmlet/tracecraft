@@ -47,7 +47,7 @@ HTML = r"""<!doctype html>
             <option value="365">Last year</option>
           </select>
         </div>
-        <div class="labels"><span>Source</span><span>Sessions</span></div>
+        <div class="labels"><span>Source</span><span>Sessions</span><span>Messages</span></div>
         <div id="tree"></div>
         <p id="hint" class="fine"></p>
       </div>
@@ -55,7 +55,9 @@ HTML = r"""<!doctype html>
         <div class="selection">
           <div class="line"><h2>Your selection</h2><button class="link" id="clear" disabled>Clear</button></div>
           <div id="count" aria-live="polite"></div>
+          <div id="messages" aria-live="polite" hidden></div>
           <p id="size"></p>
+          <button class="link" id="measure" disabled>Count messages</button>
           <label class="option"><input type="checkbox" id="follow">
             <span>Keep selected sessions updated<small>Check for changes every minute while this tab is open.</small></span>
           </label>
@@ -65,7 +67,7 @@ HTML = r"""<!doctype html>
         </div>
         <div class="policy">
           <h3 data-glyph="lock">Private by default</h3>
-          <p>Discovery checks session details only. Selected messages stay in a local search index.</p>
+          <p>Discovery checks session details only. Counting reads messages locally. Only imports are saved.</p>
           <button class="link" id="locations">Where Tracecraft looks</button>
         </div>
       </aside>
@@ -167,6 +169,8 @@ aside { grid-column:span 4; align-self:start; position:sticky; top:16px; }
 #count { margin-top:16px; display:flex; align-items:baseline; gap:9px; }
 #count strong { font-size:36px; font-weight:450; letter-spacing:-1.5px; line-height:1.25; }
 #size { min-height:21px; font-size:13px; }
+#messages { margin:2px 0; font-size:15px; font-weight:550; }
+#measure { margin-top:7px; font-size:13px; }
 .option { margin:21px 0; padding-top:21px; border-top:1px solid #d6e0e0; align-items:flex-start; font-weight:500; gap:12px; cursor:pointer; }
 .option > input { margin-top:2px; }
 #submit, #stop { width:100%; min-height:44px; }
@@ -174,7 +178,10 @@ aside { grid-column:span 4; align-self:start; position:sticky; top:16px; }
 .policy { margin:22px 24px 0; }
 .policy h3 svg { color:var(--accent); }
 .policy p { margin:7px 0; }
-.labels { color:var(--muted); display:flex; justify-content:space-between; margin:22px 38px 8px 0; }
+.sources { --stat:88px; --end:38px; }
+.labels { color:var(--muted); display:grid; grid-template-columns:1fr var(--stat) var(--stat);
+  text-align:right; margin:22px var(--end) 8px 0; }
+.labels span:first-child { text-align:left; }
 .source { border-top:1px solid var(--edge); }
 .source:last-child { border-bottom:1px solid var(--edge); }
 .branch { display:grid; grid-template-columns:22px minmax(0,1fr); align-items:center; gap:8px; }
@@ -182,16 +189,20 @@ aside { grid-column:span 4; align-self:start; position:sticky; top:16px; }
 .branch > button[aria-expanded=true] { color:var(--accent); }
 .branch .name { min-width:0; flex:1; overflow-wrap:anywhere; }
 .branch .name strong { font-size:15px; font-weight:600; }
-.branch .total { margin-left:auto; font-size:15px; font-weight:450; text-align:right; }
+.numbers { display:grid; grid-template-columns:repeat(2,var(--stat)); flex-shrink:0;
+  font-size:15px; font-weight:450; text-align:right; overflow-wrap:anywhere; }
+.message-count.unknown { color:var(--muted); }
+.message-count.partial { color:var(--accent); }
 .branch .chev { width:15px; color:var(--muted); }
 [aria-expanded=true] > .chev { transform:rotate(90deg); }
 .group { margin-left:36px; }
 .group .branch button { padding:8px 5px; }
-.group .branch strong, .group .total { font-size:14px; }
+.group .branch strong, .group .numbers { font-size:14px; }
 .group .branch strong { font-weight:500; }
 .leaf { display:flex; gap:12px; align-items:center; min-height:48px; padding:8px; margin-left:22px; cursor:pointer; }
 .leaf:hover, .branch:hover { background:var(--soft); }
-.leaf .meta { min-width:0; }
+.leaf .meta { min-width:0; flex:1; }
+.leaf .message-count { margin-right:calc(var(--end) - 8px); font-size:13px; }
 .leaf code { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .leaf small { font-size:12px; }
 .group:last-child { margin-bottom:12px; }
@@ -231,7 +242,7 @@ input[type=text], textarea { width:100%; padding:9px; resize:vertical; margin-to
   .selection { padding:18px; }
   .policy { margin:18px; }
   .branch > button { gap:10px; }
-  .labels { margin-right:31px; }
+  .sources { --stat:72px; --end:31px; }
 }
 @media(max-width:730px) {
   .shell { width:calc(100% - 32px); }
@@ -245,7 +256,7 @@ input[type=text], textarea { width:100%; padding:9px; resize:vertical; margin-to
   .import-grid { display:block; }
   #rescan { padding:6px; width:44px; }
   #rescan span { display:none; }
-  .labels { margin-right:29px; }
+  .sources { --end:29px; }
   .tools { gap:6px; }
   select { padding:5px; max-width:43%; }
   .query { padding:0 8px; }
@@ -265,6 +276,20 @@ input[type=text], textarea { width:100%; padding:9px; resize:vertical; margin-to
   .data { gap:4px; }
   .data > button:first-child { gap:8px; }
   .policy { margin:20px 4px; }
+}
+@media(max-width:450px), (min-width:731px) and (max-width:830px) {
+  .sources { --stat:65px; --end:22px; }
+  .labels { font-size:12px; }
+  .branch > button { gap:6px; padding-left:0; padding-right:1px; }
+  .branch .numbers { font-size:13px; }
+  .group .branch button { padding:8px 1px 8px 0; }
+  .group { margin-left:12px; }
+  .leaf { gap:8px; }
+}
+@media(max-width:370px) {
+  .branch > button > svg { display:none; }
+  .sources { --stat:61px; }
+  .labels { font-size:11px; }
 }
 """
 
@@ -336,6 +361,7 @@ async function api(action, fields={}) {
   return data;
 }
 let home, scan, active, busy=false, stop=false, selection=new Set(), checks=[];
+let visible=[], meters=[], summary='';
 async function run(job) {
   if (busy) return;
   busy=true;
@@ -367,6 +393,7 @@ $('locations').onclick=$('privacy').onclick=()=>{
     ['T3 Code','~/.t3/userdata/'],['Hermes','~/.hermes/state.db'],['OpenClaw','~/.openclaw/agents/']])
     body.append(el('p','',el('strong','',agent+'  '),el('code','',path)));
   body.append(el('p','','An agent’s configured home can replace its default location. T3 Code uses the current database when both versions exist. Dates use file changes or session metadata.'),
+    el('p','','Count messages reads the chosen sessions in memory. It counts user and assistant text using the import filters. No text is saved. Unchanged imports already show their indexed counts.'),
     el('p','','Import copies selected user and assistant text to local SQLite. The index is plaintext. Sensitive data may remain after filtering. Keep your private link and exports to yourself.'),
     el('p','','Updates check only the sessions you chose while this page is open. No cloud sync or model calls run here.'));
   modal('Local storage and privacy', body);
@@ -393,8 +420,36 @@ for (const node of document.querySelectorAll('[data-tab]'))
   node.onclick=()=>run(()=>navigate(node.dataset.tab));
 $('add').onclick=()=>run(()=>navigate('import'));
 
+function totals(rows) {
+  let messages=0, known=0;
+  for(const row of rows) if(row.messages!=null) { messages+=row.messages; known++; }
+  const partial=known<rows.length;
+  const detail=known ? plural(messages,'message')+
+    (partial?' in '+fmt(known)+' of '+plural(rows.length,'session'):'') : '';
+  return {messages,known,partial,detail};
+}
+function meter(rows) {
+  const cell=el('span','message-count');
+  function render() {
+    const t=totals(rows);
+    const missing=rows.some(row=>row.failed);
+    cell.textContent=t.known ? fmt(t.messages)+(t.partial?'+':'') : missing?'N/A':'—';
+    cell.title=t.detail || (missing?'Could not count. Refresh and try again.':'Not counted');
+    cell.setAttribute('aria-label',cell.title);
+    cell.classList.toggle('unknown',!t.known);
+    cell.classList.toggle('partial',!!t.known && t.partial);
+  }
+  render();
+  meters.push(render);
+  return cell;
+}
+function updateCounts() {
+  for(const render of meters) render();
+  const t=totals(visible);
+  $('summary').textContent=summary+(t.detail?' '+t.detail+'.':'');
+}
 function picked() {
-  const rows=scan.groups.flatMap(g=>g.sessions.filter(r=>selection.has(r.choice)));
+  const rows=visible.filter(r=>selection.has(r.choice));
   for(const [check,items] of checks) {
     const n=items.reduce((sum,r)=>sum+selection.has(r.choice),0);
     check.checked=n>0 && n===items.length;
@@ -403,6 +458,12 @@ function picked() {
   const unknown=rows.filter(r=>r.size==null).length;
   const known=bytes(rows.reduce((t,r)=>t+(r.size||0),0));
   $('count').replaceChildren(el('strong','',fmt(rows.length)), rows.length===1?'session':'sessions');
+  message('messages',totals(rows).detail);
+  const scope=rows.length ? rows : visible;
+  $('measure').hidden=!scope.some(r=>r.messages==null);
+  $('measure').disabled=$('measure').hidden;
+  $('measure').textContent=rows.length?'Count selected messages':
+    ($('filter').value.trim() || Number($('period').value))?'Count matching messages':'Count all messages';
   $('size').textContent=!rows.length?'Choose a source or expand it to pick sessions.':
     (unknown===rows.length?'Size unavailable for database sessions':known+' of source files'+(unknown?' · '+fmt(unknown)+' unmeasured':''));
   $('submit').disabled=$('clear').disabled=!rows.length;
@@ -440,7 +501,7 @@ function leaf(row) {
     row.changed?'Changed since import':row.imported?'Imported':''].filter(Boolean).join(' · ');
   const id=el('code','',row.id);
   id.title=row.id;
-  return el('label','leaf',mark([row],row.id),el('span','meta',id,el('small','',detail)));
+  return el('label','leaf',mark([row],row.id),el('span','meta',id,el('small','',detail)),meter([row]));
 }
 function branch(label, detail, rows, key, expand) {
   const block=el('div',key?'source':'group'), children=el('div');
@@ -458,12 +519,14 @@ function branch(label, detail, rows, key, expand) {
   b.disabled=!rows.length;
   const arrow=el('span','chev');
   if(rows.length) arrow.append(icon('right',15));
-  b.append(el('span','total',fmt(rows.length)),arrow);
+  b.append(el('span','numbers',el('span','total',fmt(rows.length)),meter(rows)),arrow);
   block.append(el('div','branch',mark(rows,'Select '+label),b),children);
   return block;
 }
 function tree() {
   checks=[];
+  visible=[];
+  meters=[];
   const query=$('filter').value.toLowerCase().trim(), days=Number($('period').value);
   const cutoff=Date.now()/1000-days*86400;
   const valid=new Set();
@@ -477,11 +540,20 @@ function tree() {
     const groups=new Map();
     for(const r of rows) {
       valid.add(r.choice);
+      visible.push(r);
       if(!groups.has(r.group)) groups.set(r.group,[]);
       groups.get(r.group).push(r);
     }
     const unit={'claude-code':'project',codex:'day',openclaw:'agent',t3code:'project'}[g.name];
-    const detail=g.unavailable?'Unavailable · check permissions or format':
+    const reason={
+      busy:'Database busy. Let the app finish writing and refresh.',
+      changed:'Database changed during discovery. Refresh to retry.',
+      access:'Access denied. Check the app folder permissions.',
+      unsafe:'Unsafe database path or linked file. Check the app folder.',
+      layout:'Unsupported database format. Check the installed app version.',
+      read:'Database could not be opened. Restart the source app and refresh.'
+    }[g.reason];
+    const detail=g.unavailable?(reason || 'Unavailable · check permissions or format'):
       !g.sessions.length?'No sessions found':!rows.length?'No matches':
       (unit?plural(groups.size,unit)+' · ':'')+date(rows[0].updated);
     const item=branch(g.label,detail,rows,g.name,node=>{
@@ -493,15 +565,19 @@ function tree() {
   }
   selection=new Set([...selection].filter(id=>valid.has(id)));
   picked();
-  $('summary').textContent=valid.size?plural(valid.size,'session')+' across '+plural(available,'source')+
+  summary=valid.size?plural(valid.size,'session')+' across '+plural(available,'source')+
     (query||days?' match the filters.': ' on this device.'):
     (query||days?'No sessions match these filters.':'No readable sessions found in known locations.');
-  $('hint').textContent=failed?'Some locations could not be checked. Check access and refresh.':
+  updateCounts();
+  $('hint').textContent=failed?'Some locations could not be checked. See the affected sources above.':
     !available?'Check your agent folders or change the filters, then refresh.':
-    'Use the arrows to choose individual sessions. Filters deselect hidden sessions.';
+    'A dash means uncounted. A + marks a partial count. Filters deselect hidden sessions.';
 }
 async function refresh() {
-  $('clear').disabled=$('rescan').disabled=true;
+  $('clear').disabled=$('rescan').disabled=$('measure').disabled=true;
+  message('messages');
+  message('notice');
+  visible=[];meters=[];checks=[];
   $('submit').disabled=true;
   $('tree').replaceChildren();
   $('summary').textContent='Checking known agent folders…';
@@ -514,6 +590,53 @@ $('rescan').onclick=()=>run(refresh);
 $('period').onchange=$('filter').oninput=()=>{if(scan) tree();};
 $('clear').onclick=()=>{selection.clear();picked();};
 $('stop').onclick=()=>{stop=true;$('stop').disabled=true;};
+$('measure').onclick=()=>{
+  if(busy || !scan) return;
+  const rows=visible.filter(r=>(!selection.size || selection.has(r.choice)) && r.messages==null);
+  if(!rows.length) return;
+  const scope=selection.size?'your selection':'the current list';
+  confirmed('Count messages locally?', 'Read '+plural(rows.length,'uncounted session')+' from '+scope+
+    ' to count user and assistant messages. Nothing will be imported, saved or uploaded.',
+    'Count messages',async()=>{
+      $('panel').close();
+      stop=false;
+      document.querySelector('.sources').inert=true;
+      for(const id of ['submit','clear','follow','rescan','measure']) $(id).disabled=true;
+      const progress=$('progress');
+      progress.max=rows.length;
+      progress.value=0;
+      progress.hidden=$('stop').hidden=$('stop').disabled=false;
+      let done=0, failed=0;
+      message('notice');
+      try {
+        while(done<rows.length && !stop) {
+          const batch=rows.slice(done,done+5);
+          $('measure').textContent='Counting '+fmt(done)+' of '+fmt(rows.length)+'…';
+          const result=await api('count',{ticket:scan.ticket,choices:batch.map(r=>r.choice)});
+          for(const [i,row] of batch.entries()) {
+            const item=result.items[i];
+            if(item.choice!==row.choice) throw Error('The session list changed. Refresh to retry.');
+            row.messages=item.messages;
+            row.failed=item.messages==null;
+            if(row.failed) failed++;
+          }
+          done+=batch.length;
+          progress.value=done;
+          updateCounts();
+        }
+        const left=rows.length-done;
+        message('notice',[
+          left?'Counting stopped. '+plural(left,'session')+' left.':'',
+          failed?'Could not count '+plural(failed,'session')+'. Refresh to check for changed or unreadable sources.':''
+        ].filter(Boolean).join(' '));
+      } finally {
+        document.querySelector('.sources').inert=false;
+        $('rescan').disabled=$('follow').disabled=false;
+        $('stop').hidden=progress.hidden=true;
+        picked();
+      }
+    });
+};
 $('submit').onclick=()=>run(async()=>{
   const choices=[...selection], follow=$('follow').checked;
   if(!choices.length) return;
@@ -522,7 +645,7 @@ $('submit').onclick=()=>run(async()=>{
   progress.max=choices.length;
   progress.value=0;
   progress.hidden=$('stop').hidden=$('stop').disabled=false;
-  $('submit').disabled=$('clear').disabled=$('follow').disabled=$('rescan').disabled=true;
+  $('submit').disabled=$('clear').disabled=$('follow').disabled=$('rescan').disabled=$('measure').disabled=true;
   document.querySelector('.sources').inert=true;
   let done=0, skipped=[], pending=0, interrupted;
   try {
@@ -545,6 +668,7 @@ $('submit').onclick=()=>run(async()=>{
     $('stop').hidden=progress.hidden=true;
     // A consumed ticket cannot safely be retried, even if the response was lost.
     selection.clear();
+    visible=[];meters=[];
     picked();
     scan=null;
     checks=[];

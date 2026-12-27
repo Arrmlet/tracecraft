@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -58,7 +59,16 @@ def personal_config(directory=None):
 
 def discover(name):
     require(name in PROVIDERS, "Unknown local source.")
-    rows = t3code.discover() if name == "t3code" else local_sources.discover(name)
+    # A WAL checkpoint may race a read. Retry the entire metadata snapshot,
+    # never a selected read, and never weaken the source identity checks.
+    for delay in (0.05, 0.15, None):
+        try:
+            rows = t3code.discover() if name == "t3code" else local_sources.discover(name)
+            break
+        except local_sources.DatabaseIssue as exc:
+            if delay is None or exc.reason not in ("changed", "busy"):
+                raise
+            time.sleep(delay)
     require(len({row.sid for row in rows}) == len(rows), "Ambiguous session IDs.")
     return sorted(rows, key=lambda row: (-(row.updated or 0), row.sid))
 
@@ -131,40 +141,61 @@ class Personal:
             groups.append(group)
             try:
                 rows = discover(name)
-            except _STORAGE_ERRORS:
+            except _STORAGE_ERRORS as exc:
                 group["unavailable"] = True
+                if isinstance(exc, local_sources.DatabaseIssue):
+                    group["reason"] = exc.reason
                 continue
             for r in rows:
                 key = f"{name}/{r.sid}"
                 prior = existing.get(key)
+                current = prior and prior["stamp"] == r.stamp and prior["identity"] == r.identity
                 group["sessions"].append(
                     dict(
                         _summary(r),
                         choice=len(self._choices),
                         imported=bool(prior),
-                        changed=bool(prior and prior["stamp"] != r.stamp),
+                        changed=bool(prior and not current),
+                        messages=prior["entries"] if current else None,
                     )
                 )
                 self._choices.append((name, r))
         return dict(ticket=self._ticket, groups=groups)
 
-    def _import(self, data):
+    def _selection(self, data):
         require(
             self._ticket and data.get("ticket") == self._ticket,
             "Discovery has changed. Refresh the list and choose sessions again.",
         )
         ids = data.get("choices")
-        follow = data.get("follow", False)
         require(
             isinstance(ids, list)
             and 1 <= len(ids) <= 25
             and all(type(i) is int and 0 <= i < len(self._choices) for i in ids)
-            and len(set(ids)) == len(ids)
-            and type(follow) is bool,
+            and len(set(ids)) == len(ids),
             "Choose up to 25 different sessions per request.",
         )
         batch = [self._choices[i] for i in ids]
         require(all(batch), "This selection has already been processed. Refresh to retry.")
+        return ids, batch
+
+    def _count(self, data):
+        # Read only explicitly requested snapshots. Don't consume import choices,
+        # create an index, return text or grant any ongoing refresh permission.
+        ids, batch = self._selection(data)
+        items = []
+        for choice, (name, record) in zip(ids, batch):
+            try:
+                total = library.count_local_messages(name, _read(name, record))
+            except _STORAGE_ERRORS:
+                total = None
+            items.append(dict(choice=choice, messages=total))
+        return dict(items=items)
+
+    def _import(self, data):
+        follow = data.get("follow", False)
+        require(type(follow) is bool, "Expected a refresh choice.")
+        ids, batch = self._selection(data)
         for i in ids:
             self._choices[i] = None
         return self._apply(batch, follow)
@@ -262,6 +293,8 @@ class Personal:
             return self._home()
         if action == "discover":
             return self._scan()
+        if action == "count":
+            return self._count(data)
         if action == "import":
             return self._import(data)
         if action == "sync":

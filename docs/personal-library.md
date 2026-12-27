@@ -39,6 +39,27 @@ library and import conversations. Press Ctrl+C in the terminal to stop it.
 To try the separate synthetic project demo without discovering local
 histories, use `tracecraft workspace --demo --open`.
 
+## Count messages before importing
+
+Select one or more sessions and choose **Count selected messages**. With
+nothing selected, use **Count all messages** or filter first and choose
+**Count matching messages**. Review the number of sessions and confirm.
+Tracecraft reads those snapshots locally in small batches. You can stop
+after a batch and still import the sessions you selected.
+
+Counts use the same user and assistant text filters as import. A tool event,
+a duplicate Codex event or a hidden T3 Code script does not add a message.
+The browser receives counts only. Counting does not save text, build an
+index or enable refresh. Every import checks the original snapshot again.
+
+- The **Messages** column shows totals for each source, group and session.
+  The selection panel totals the checked rows. A plus sign means only some
+  sessions contributed to the total.
+- A dash means uncounted. A zero means no supported text. **N/A** means the
+  source changed or could not be read. Refresh the list before retrying.
+- Refresh clears temporary counts. Unchanged imports show their existing
+  indexed counts without reopening the conversation.
+
 ## What discovery reads
 
 Tracecraft checks known application locations for your user account. It
@@ -142,6 +163,11 @@ use `tracecraft --personal --directory "$HOME/PrivateNotes" library search "writ
 
 ## Troubleshooting
 
+- **T3 Code or Hermes unavailable.** Discovery retries a busy or changing
+  SQLite database twice. Let the source app finish writing, then choose
+  **Refresh**. If it still reports a busy database, reopen the source app
+  and quit it normally. Leave its database and companion files together.
+  For an access or format warning, check the app profile and version.
 - **No sessions listed.** Confirm that the agent stores history on this
   machine and the command uses the correct account and application home.
   Check for symlinks, hard links, duplicate session IDs or an unsupported

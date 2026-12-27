@@ -38,6 +38,14 @@ _LAYOUT = {
 }
 
 
+class DatabaseIssue(click.ClickException):
+    """A bounded diagnostic for the picker. Never send SQLite errors or paths to JS."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class Record:
     # The path stays in the server's inventory. Never accept one from a client.
@@ -211,14 +219,17 @@ def _db_state(path):
                     raise
                 return None
             if not _regular(info):
-                raise click.ClickException(_CHANGED)
+                raise DatabaseIssue("unsafe", _CHANGED)
             return info
 
         main, wal, shm, journal = (file(s) for s in ("", "-wal", "-shm", "-journal"))
-        if (wal is not None and shm is None) or (journal and journal.st_size):
-            raise click.ClickException("Database is busy. Retry after the writer finishes.")
+        # A truncated WAL contains no uncheckpointed frames. Opening it through
+        # ordinary WAL mode can create a new -shm file even on a read-only handle.
+        live_wal = wal is not None and wal.st_size > 0
+        if (live_wal and shm is None) or (journal and journal.st_size):
+            raise DatabaseIssue("busy", "Database is busy. Retry after the writer finishes.")
         identity = _identity(path, main)
-        return _hash(identity, _version(main), wal and _version(wal)), identity, wal is not None
+        return _hash(identity, _version(main), wal and _version(wal)), identity, live_wal
 
 
 @contextmanager
@@ -228,7 +239,7 @@ def _database(path: Path):
         state = _db_state(path)
         stamp, identity, live_wal = state
         # A normal read-only connection can create sidecars for an idle WAL database.
-        # Only use immutable mode when there is no WAL, then recheck the snapshot.
+        # Only use immutable mode with no WAL data, then recheck the snapshot.
         uri = path.as_uri() + "?mode=ro" + ("" if live_wal else "&immutable=1")
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
             db.row_factory = sqlite3.Row
@@ -237,22 +248,33 @@ def _database(path: Path):
                 "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN;"
             )
             opened = db.execute("PRAGMA database_list").fetchone()[2]
-            if state != _db_state(path) or opened != str(path):
-                raise click.ClickException(_CHANGED)
+            if opened != str(path):
+                raise DatabaseIssue("unsafe", _CHANGED)
+            if state != _db_state(path):
+                raise DatabaseIssue("changed", _CHANGED)
             yield db, stamp, identity
             if state != _db_state(path):
-                raise click.ClickException(_CHANGED)
+                raise DatabaseIssue("changed", _CHANGED)
     except FileNotFoundError:
         raise
     except (OSError, sqlite3.Error) as exc:
-        raise click.ClickException("Unable to read the local session database safely.") from exc
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise DatabaseIssue(
+                "busy", "Database is busy. Retry after the writer finishes."
+            ) from exc
+        if isinstance(exc, PermissionError) or code in (sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH):
+            raise DatabaseIssue("access", "Access to the session database was denied.") from exc
+        if code in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+            raise DatabaseIssue("layout", "Unrecognized session database layout.") from exc
+        raise DatabaseIssue("read", "Unable to read the local session database safely.") from exc
 
 
 def _columns(db, table):
     # A view can route a metadata query to a different table. Only accept real tables.
     row = db.execute("SELECT sql FROM sqlite_schema WHERE name=?", (table,)).fetchone()
     if not row or not (row[0] or "").upper().startswith("CREATE TABLE "):
-        raise click.ClickException("Unrecognized Hermes database layout.")
+        raise DatabaseIssue("layout", "Unrecognized Hermes database layout.")
     return {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
 
 

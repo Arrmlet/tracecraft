@@ -11,7 +11,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from tracecraft import library, t3code
+from tracecraft import library, personal, t3code
 from tracecraft.cli import cli
 from tracecraft.personal import Personal
 
@@ -208,6 +208,19 @@ def test_v2_hidden_user_scripts_and_analysis_are_excluded():
     (record,) = t3code.discover()
     assert b"unwanted" not in t3code.read(record)
 
+    app = Personal()
+    scan = app.api({"action": "discover"})
+    group = next(g for g in scan["groups"] if g["name"] == "t3code")
+    (row,) = group["sessions"]
+    assert row["messages"] is None
+    request = dict(ticket=scan["ticket"], choices=[row["choice"]])
+    result = app.api(dict(action="count", **request))
+    assert result == {"items": [{"choice": row["choice"], "messages": 2}]}
+    assert not library.index_path(app.cfg).exists()
+    assert app.api(dict(action="import", **request))["updated"] == 1
+    (item,) = app.api({"action": "home"})["items"]
+    assert item["entries"] == result["items"][0]["messages"]
+
 
 @pytest.mark.parametrize("link", ["root", "file", "wal"])
 def test_linked_databases_and_sidecars_are_rejected(tmp_path, link):
@@ -291,3 +304,59 @@ def test_follow_refresh_stops_at_v2_migration():
     assert stopped["following"] == 0
     assert not app.api(dict(action="search", query="Reply"))["items"]
     assert app.api(dict(action="search", query="Corrected"))["items"]
+
+
+@pytest.mark.parametrize("v2", [False, True])
+def test_t3_empty_wal_without_shm_keeps_discovery_and_count_read_only(v2):
+    path = fixture(v2=v2)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+    wal = path.with_name(path.name + "-wal")
+    wal.touch()
+    before = path.read_bytes()
+    assert set(path.parent.iterdir()) == {path, wal}
+    app = Personal()
+    scan = app.api({"action": "discover"})
+    group = next(g for g in scan["groups"] if g["name"] == "t3code")
+    (row,) = group["sessions"]
+    result = app.api(dict(action="count", ticket=scan["ticket"], choices=[row["choice"]]))
+    assert result == {"items": [{"choice": row["choice"], "messages": 2}]}
+    assert set(path.parent.iterdir()) == {path, wal}
+    assert path.read_bytes() == before and wal.read_bytes() == b""
+    assert not library.index_path(app.cfg).exists()
+
+
+def test_t3_busy_discovery_recovers_but_changed_count_never_reselects(monkeypatch):
+    path = fixture()
+    wal = path.with_name(path.name + "-wal")
+    wal.write_bytes(b"uncheckpointed")
+    delays = []
+
+    def checkpoint(delay):
+        delays.append(delay)
+        wal.write_bytes(b"")
+
+    monkeypatch.setattr(personal.time, "sleep", checkpoint)
+    app = Personal()
+    scan = app.api({"action": "discover"})
+    group = next(g for g in scan["groups"] if g["name"] == "t3code")
+    (row,) = group["sessions"]
+    assert len(delays) == 1 and not group["unavailable"]
+    wal.write_bytes(b"new changes")
+    request = dict(ticket=scan["ticket"], choices=[row["choice"]])
+    result = app.api(dict(action="count", **request))
+    assert result == {"items": [{"choice": row["choice"], "messages": None}]}
+    assert app.api(dict(action="import", **request))["skipped"] == ["t3code/" + row["id"]]
+    assert len(delays) == 1 and not library.index_path(app.cfg).exists()
+
+
+def test_t3_unsupported_v2_reports_layout_without_retry_or_v1_fallback(monkeypatch):
+    fixture(v2=False)
+    path = fixture()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("ALTER TABLE orchestration_v2_projection_messages RENAME TO other")
+    monkeypatch.setattr(personal.time, "sleep", lambda _: pytest.fail("Retried bad schema"))
+    scan = Personal().api({"action": "discover"})
+    group = next(g for g in scan["groups"] if g["name"] == "t3code")
+    assert group["unavailable"] and group["reason"] == "layout" and not group["sessions"]
+    assert str(path) not in json.dumps(scan) and THREAD not in json.dumps(scan)

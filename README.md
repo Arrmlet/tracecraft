@@ -26,7 +26,8 @@ tracecraft start
 ```
 
 On macOS or Linux, **Import conversations** checks session metadata in known
-agent locations. Expand a source, choose a session and import it. Search for
+agent locations. Expand a source and choose a session. **Count selected
+messages** reads it locally without saving text. Import it to search for
 an error you remember, open the original exchange and save the fix as a
 decision. The [personal library](docs/personal-library.md) keeps a local
 plaintext index in `~/.tracecraft/personal/`. No conversations are preselected

@@ -11,7 +11,7 @@ from pathlib import Path
 import click
 import pytest
 
-from tracecraft import library
+from tracecraft import library, personal
 from tracecraft import local_sources as sources
 from tracecraft.harness.claude_code import _encode_cwd
 
@@ -358,3 +358,104 @@ def test_hermes_changes_during_snapshot_rejected():
                 db.execute("SELECT id FROM sessions").fetchall()
                 writer.execute("DELETE FROM sessions WHERE id='chat'")
                 writer.commit()
+
+
+def test_hermes_empty_wal_without_shm_does_not_create_sidecars():
+    path = Path.home() / ".hermes/state.db"
+    hermes(path, wal=True).close()
+    wal = path.with_name("state.db-wal")
+    wal.touch()
+    before = path.read_bytes()
+    assert set(path.parent.iterdir()) == {path, wal}
+    sessions = personal.discover("hermes")
+    assert [s.sid for s in sessions] == ["chat", "other"]
+    assert b"hello" in sources.read(sessions[0])
+    assert set(path.parent.iterdir()) == {path, wal}
+    assert path.read_bytes() == before and wal.read_bytes() == b""
+
+
+def test_hermes_live_wal_without_shm_never_falls_back_to_stale_data(monkeypatch):
+    path = Path.home() / ".hermes/state.db"
+    hermes(path, wal=True).close()
+    wal = path.with_name("state.db-wal")
+    wal.write_bytes(b"uncheckpointed data")
+    delays = []
+    monkeypatch.setattr(personal.time, "sleep", delays.append)
+    app = personal.Personal()
+    scan = app.api({"action": "discover"})
+    group = next(g for g in scan["groups"] if g["name"] == "hermes")
+    assert group["unavailable"] and group["reason"] == "busy" and not group["sessions"]
+    assert len(delays) == 2
+    assert set(path.parent.iterdir()) == {path, wal}
+    assert wal.read_bytes() == b"uncheckpointed data"
+
+
+def test_hermes_discovery_retries_whole_changed_snapshot(monkeypatch):
+    path = Path.home() / ".hermes/state.db"
+    delays = []
+    monkeypatch.setattr(personal.time, "sleep", delays.append)
+    original = sources._sessions
+    with closing(hermes(path, wal=True)) as writer:
+
+        def race(*args):
+            yield from original(*args)
+            if not delays:
+                with writer:
+                    writer.execute("DELETE FROM sessions WHERE id='chat'")
+
+        monkeypatch.setattr(sources, "_sessions", race)
+        assert [item.sid for item in personal.discover("hermes")] == ["other"]
+        assert len(delays) == 1
+
+
+@pytest.mark.parametrize(
+    "code, reason, attempts",
+    [
+        (sqlite3.SQLITE_BUSY, "busy", 3),
+        (sqlite3.SQLITE_LOCKED, "busy", 3),
+        (sqlite3.SQLITE_AUTH, "access", 1),
+        (sqlite3.SQLITE_CORRUPT, "layout", 1),
+        (sqlite3.SQLITE_IOERR, "read", 1),
+    ],
+)
+def test_hermes_discovery_only_returns_safe_error_codes(monkeypatch, code, reason, attempts):
+    path = Path.home() / ".hermes/state.db"
+    hermes(path).close()
+    app = personal.Personal()
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(True)
+        error = sqlite3.OperationalError(f"private details in {path}")
+        error.sqlite_errorcode = code
+        raise error
+
+    monkeypatch.setattr(sqlite3, "connect", fail)
+    monkeypatch.setattr(personal.time, "sleep", lambda _: None)
+    scan = app.api({"action": "discover"})
+    group = next(g for g in scan["groups"] if g["name"] == "hermes")
+    assert group["unavailable"] and group["reason"] == reason and not group["sessions"]
+    assert "private details" not in json.dumps(scan) and str(path) not in json.dumps(scan)
+    assert len(calls) == attempts
+
+
+def test_hermes_count_matches_import_and_excludes_tool_and_analysis_rows():
+    path = Path.home() / ".hermes/state.db"
+    with closing(hermes(path)) as db:
+        db.executescript("""
+            ALTER TABLE messages ADD COLUMN channel;
+            INSERT INTO messages VALUES (6, 'chat','assistant','thinking',5,'','analysis');
+            ALTER TABLE sessions ADD COLUMN message_count INTEGER DEFAULT 99;
+        """)
+    app = personal.Personal()
+    scan = app.api({"action": "discover"})
+    group = next(g for g in scan["groups"] if g["name"] == "hermes")
+    row = next(item for item in group["sessions"] if item["id"] == "chat")
+    assert row["messages"] is None
+    request = dict(ticket=scan["ticket"], choices=[row["choice"]])
+    result = app.api(dict(action="count", **request))
+    assert result == {"items": [{"choice": row["choice"], "messages": 2}]}
+    assert not library.index_path(app.cfg).exists()
+    assert app.api(dict(action="import", **request))["updated"] == 1
+    (item,) = app.api({"action": "home"})["items"]
+    assert item["entries"] == result["items"][0]["messages"]
