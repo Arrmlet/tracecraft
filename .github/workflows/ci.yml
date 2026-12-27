@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "codex/**"]
 
 jobs:
   lint:
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
@@ -53,4 +53,4 @@ jobs:
           pip install -e ".[dev,huggingface]"
 
       - name: Run tests
-        run: pytest sdk/tests/ -v
+        run: pytest sdk/tests/ benchmarks/test_contention_bench.py -v

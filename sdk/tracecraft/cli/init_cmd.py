@@ -1,26 +1,29 @@
 """tracecraft init — configure and register agent."""
 
 import getpass
+import os
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
 import click
 
-from tracecraft.config import save_config
+from tracecraft.config import get_init_config_path, save_config
+from tracecraft.store import store_from_config
 
 
 @click.command()
 @click.option(
     "--backend",
-    type=click.Choice(["s3", "hf"]),
+    type=click.Choice(["s3", "hf", "local"]),
     default="s3",
-    help="Storage backend: s3 or hf (HuggingFace Buckets)",
+    help="Use S3 (default), Hugging Face Buckets or a local POSIX directory.",
 )
 @click.option("--endpoint", default=None, help="S3 endpoint URL (s3 backend only)")
 @click.option(
     "--bucket",
     required=True,
-    help="Bucket name (s3) or HF bucket handle e.g. username/my-bucket (hf)",
+    help="S3 name, HF handle (username/my-bucket) or absolute directory (local).",
 )
 @click.option(
     "--project",
@@ -83,12 +86,18 @@ def init_cmd(backend, endpoint, bucket, project, agent, access_key, secret_key, 
     elif backend == "hf":
         if hf_token:
             cfg["hf_token"] = hf_token
+    elif backend == "local":
+        if not private:
+            raise click.ClickException("Local storage is private. --public is only for HF.")
+        if "/" in agent or "\\" in agent or not agent.isprintable() or not agent.strip():
+            raise click.ClickException("Invalid local agent ID.")
 
-    save_config(cfg)
-    _ensure_gitignore_entry()
-
-    store = _get_store(cfg, private=private)
+    config_path = get_init_config_path()
+    _protect_config(config_path)
+    store = store_from_config(cfg, private=private)
     store.ensure_bucket()
+    if backend == "local":
+        cfg["bucket"] = store.bucket
 
     now = datetime.now(timezone.utc).isoformat()
     store.put_json(
@@ -103,9 +112,14 @@ def init_cmd(backend, endpoint, bucket, project, agent, access_key, secret_key, 
         },
     )
 
+    save_config(cfg)
     click.echo(f"Initialized project '{project}' as agent '{agent}'")
     if backend == "s3":
         click.echo(f"Backend: S3  Endpoint: {endpoint}  Bucket: {bucket}")
+    elif backend == "local":
+        click.echo(f"Backend: Local  Project directory: {store.path}")
+        click.echo("Keep the local project directory private and out of version control.")
+        return
     else:
         # Report the bucket's *actual* visibility, read back from the Hub —
         # create_bucket(exist_ok=True) keeps a pre-existing bucket's setting,
@@ -140,53 +154,60 @@ def init_cmd(backend, endpoint, bucket, project, agent, access_key, secret_key, 
             "unaffected.",
             err=True,
         )
-    click.echo("Note: .tracecraft.json contains credentials. Keep it out of version control.")
+    click.echo(f"Note: {config_path} can contain credentials. Keep it out of version control.")
 
 
-def _ensure_gitignore_entry():
-    """If cwd is a git repo, append .tracecraft.json to .gitignore so creds don't leak."""
-    cwd = Path.cwd()
-    if not (cwd / ".git").exists():
-        return
-    gi = cwd / ".gitignore"
-    entry = ".tracecraft.json"
+def _protect_config(path: Path):
+    """Check the destination checkout before registering an agent or saving credentials."""
+    if not path.name.isprintable() or path.name.casefold() in ("", "..", ".gitignore", ".git"):
+        raise click.ClickException("Choose a regular config filename.")
     try:
-        existing = gi.read_text() if gi.exists() else ""
-    except OSError:
-        return
-    if entry in existing.splitlines():
-        return
-    sep = "" if existing.endswith("\n") or not existing else "\n"
-    try:
-        with gi.open("a") as f:
-            f.write(f"{sep}{entry}\n")
-        click.echo(f"Added {entry} to .gitignore")
-    except OSError:
-        click.echo(
-            f"warning: could not write to .gitignore — add '{entry}' manually",
-            err=True,
-        )
+        parent = path.parent.resolve()
+        if any(part.casefold() == ".git" for part in parent.parts) or path.is_symlink():
+            raise click.ClickException("Choose a regular config path outside Git metadata.")
+        if not any((p / ".git").exists() for p in (parent, *parent.parents)):
+            return
+        parent.mkdir(parents=True, exist_ok=True)
+        # A hook can inherit another checkout's index or worktree.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
+        def git(*args, ok=(0,)):
+            result = subprocess.run(
+                ["git", "--no-optional-locks", *args],
+                cwd=parent,
+                env=env,
+                capture_output=True,
+                timeout=5,
+            )
+            if result.returncode not in ok:
+                raise click.ClickException("Cannot verify config protection in Git.")
+            return result
 
-def _get_store(cfg, private=True):
-    """Create the right storage backend from config."""
-    backend = cfg.get("backend", "s3")
-    if backend == "hf":
-        from tracecraft.hf import HF
+        def ignored():
+            return git("check-ignore", "-q", "--", "./" + path.name, ok=(0, 1)).returncode == 0
 
-        return HF(
-            bucket=cfg["bucket"],
-            project=cfg["project"],
-            token=cfg.get("hf_token"),
-            private=private,
-        )
-    else:
-        from tracecraft.s3 import S3
+        if git("ls-files", "-z", "--", ":(icase,literal)" + path.name).stdout:
+            raise click.ClickException("Config is tracked by Git. Choose an untracked path.")
+        if ignored():
+            return
 
-        return S3(
-            endpoint=cfg["endpoint"],
-            bucket=cfg["bucket"],
-            project=cfg["project"],
-            access_key=cfg["access_key"],
-            secret_key=cfg["secret_key"],
-        )
+        ignore = parent / ".gitignore"
+        if ignore.is_symlink() or (ignore.exists() and not ignore.is_file()):
+            raise click.ClickException("Cannot safely update .gitignore.")
+        # Anchor custom names in this directory and escape Git wildcards and spaces.
+        entry = path.name
+        if entry != ".tracecraft.json":
+            entry = "/" + "".join("\\" + c if c in "\\*?[] " else c for c in entry)
+        with ignore.open("a+b") as stream:
+            if stream.tell():
+                stream.seek(-1, os.SEEK_END)
+                if stream.read(1) != b"\n":
+                    stream.write(b"\n")
+            stream.write((entry + "\n").encode())
+        if not ignored():
+            raise click.ClickException("Git still includes the config. Check .gitignore.")
+        click.echo(f"Added {entry} to {ignore}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise click.ClickException(
+            "Cannot protect config. Check Git and .gitignore permissions."
+        ) from exc

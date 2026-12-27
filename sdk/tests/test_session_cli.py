@@ -20,6 +20,7 @@ What we prove here:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import boto3
 import pytest
@@ -73,9 +74,10 @@ def cli_env(tmp_path, monkeypatch, s3_env):
         "access_key": "testing",
         "secret_key": "testing",
     }
-    (fake_home / ".tracecraft" / "config.json").write_text(json.dumps(cfg))
+    profile = fake_home / ".tracecraft" / "config.json"
+    profile.write_text(json.dumps(cfg))
     monkeypatch.setenv("HOME", str(fake_home))
-    # tracecraft.config uses Path.home() which honors $HOME; good.
+    monkeypatch.setenv("TRACECRAFT_CONFIG", str(profile))
 
     # 3. fake Claude Code session under cwd
     dot_claude_root = tmp_path / "dot-claude" / "projects"
@@ -123,6 +125,14 @@ def _get_meta(session_id):
 
 
 # ---------- tests ----------
+
+
+def test_session_fixture_pins_mock_storage_even_in_configured_checkout(cli_env, monkeypatch):
+    _, cwd, _, _ = cli_env
+    monkeypatch.chdir(cwd)
+    (cwd / ".tracecraft.json").write_text("This local profile must not be read")
+    cfg = session_mod.load_config()
+    assert (cfg["backend"], cfg["bucket"], cfg["project"]) == ("s3", BUCKET, PROJECT)
 
 
 def test_mirror_uploads_first_part(cli_env):
@@ -190,8 +200,8 @@ def test_seq_derived_from_bucket_survives_state_loss(cli_env, tmp_path):
         f.write(b'{"a":2}\n')
     r = runner.invoke(cli, ["session", "mirror", "--harness", "claude-code", "--cwd", str(cwd)])
     assert r.exit_code == 0, r.output
-    # With no state file, offset resets to 0, so the "new" chunk is the WHOLE
-    # file. That goes up as part-00001 (next seq from bucket LIST), NOT part-00000.
+    # Recover the offset from committed metadata. No replay of existing lines.
+    assert _get_meta(sid)["parts"][-1]["cursor_range"] == [8, 16]
     assert "part-00001-" in r.output
 
     keys = sorted(_bucket_keys())
@@ -497,3 +507,570 @@ def test_show_unknown_session_errors_cleanly(cli_env):
     r = runner.invoke(cli, ["session", "show", "ghost-sid"])
     assert r.exit_code != 0
     assert "session not found" in r.output
+
+
+@pytest.mark.parametrize("name", ["codex", "hermes", "openclaw"])
+@pytest.mark.parametrize("flags", [[], ["--all"], ["--all", "--dry-run"]])
+def test_unscoped_discovery_requires_exact_id(cli_env, name, flags, monkeypatch):
+    runner, *_ = cli_env
+    monkeypatch.setattr(session_mod, "get_store", lambda: pytest.fail("store touched"))
+    monkeypatch.setattr(session_mod, "get_harness", lambda _: pytest.fail("discovered sessions"))
+    result = runner.invoke(cli, ["session", "mirror", "--harness", name, *flags])
+    assert result.exit_code == 1
+    assert "--session-id" in result.output
+
+
+def test_local_ids_and_offline_dry_run(cli_env, monkeypatch):
+    runner, cwd, sess, sid = cli_env
+    sess.write_bytes(b'{"content":"do not print"}\n')
+    monkeypatch.setattr(session_mod, "get_store", lambda: pytest.fail("store touched"))
+    config = Path.home() / ".tracecraft" / "config.json"
+    cfg = json.loads(config.read_text())
+    cfg["endpoint"] = "https://user:sensitive@storage.test:9000/token?authentication=private"
+    config.write_text(json.dumps(cfg))
+    local = runner.invoke(cli, ["session", "local", "--cwd", str(cwd)])
+    assert local.exit_code == 0 and sid in local.output
+    result = runner.invoke(cli, ["session", "mirror", "--all", "--dry-run", "--cwd", str(cwd)])
+    assert result.exit_code == 0, result.output
+    assert all(
+        t in result.output for t in (sid, BUCKET, PROJECT, "storage.test:9000", "redaction=on")
+    )
+    assert all(
+        t not in result.output
+        for t in ("do not print", "sensitive", "authentication=private", "/token?")
+    )
+    assert not session_mod.STATE_DIR.exists()
+
+
+@pytest.mark.parametrize("target", ["bucket", "project"])
+def test_confirm_additional_destination_and_start_at_zero(cli_env, target):
+    runner, cwd, sess, sid = cli_env
+    sess.write_bytes(b'{"role":"user","content":"start"}\n')
+    cmd = ["session", "mirror", "--cwd", str(cwd), "--session-id", sid]
+    first = runner.invoke(cli, cmd)
+    assert first.exit_code == 0 and "0 lost" not in first.output
+    config = Path.home() / ".tracecraft" / "config.json"
+    original = config.read_text()
+    cfg = json.loads(original)
+    cfg[target] = "another-destination"
+    client = boto3.client("s3")
+    if target == "bucket":
+        client.create_bucket(Bucket=cfg["bucket"])
+    config.write_text(json.dumps(cfg))
+    with sess.open("ab") as f:
+        f.write(b'{"role":"assistant","content":"finish"}\n')
+    blocked = runner.invoke(cli, cmd)
+    assert blocked.exit_code == 1 and "--allow-new-destination" in blocked.output
+    assert not client.list_objects_v2(Bucket=cfg["bucket"], Prefix=f"{cfg['project']}/").get(
+        "Contents"
+    )
+    result = runner.invoke(cli, [*cmd, "--allow-new-destination"])
+    assert result.exit_code == 0, result.output
+    replay = runner.invoke(cli, ["session", "replay", sid])
+    assert (
+        replay.exit_code == 0 and replay.output.count("start") == replay.output.count("finish") == 1
+    )
+    assert len(list(session_mod.STATE_DIR.glob("*.json"))) == 2
+
+    # Returning to the first destination keeps its own committed offset.
+    config.write_text(original)
+    assert runner.invoke(cli, cmd).exit_code == 0
+    meta = _get_meta(sid)
+    assert len(meta["parts"]) == 2 and meta["total_source_bytes"] == sess.stat().st_size
+
+
+def test_state_destination_identity_has_no_credentials(tmp_path):
+    cfg = {"backend": "s3", "bucket": BUCKET, "project": PROJECT, "endpoint": "https://example.org"}
+
+    def path(harness="codex", sid="abc", **kwargs):
+        return session_mod.state_path(tmp_path, {**cfg, **kwargs}, harness, sid)
+
+    assert (
+        len(
+            {
+                path(),
+                path(backend="hf"),
+                path("hermes"),
+                path(sid="def"),
+                path(endpoint="https://test"),
+            }
+        )
+        == 5
+    )
+    assert path(secret_key="another-secret") == path()
+    assert "secret" not in str(path(endpoint="https://secret@host").name)
+
+
+def test_legacy_state_requires_confirmation_for_empty_target(cli_env):
+    runner, cwd, sess, sid = cli_env
+    sess.write_bytes(b'{"content":"intro"}\n')
+    session_mod.STATE_DIR.mkdir()
+    legacy = session_mod.STATE_DIR / f"{sid}.json"
+    old = {"harness": "claude-code", "session_id": sid, "cursor": sess.stat().st_size}
+    legacy.write_text(json.dumps(old))
+    cmd = ["session", "mirror", "--cwd", str(cwd), "--session-id", sid]
+    result = runner.invoke(cli, cmd)
+    assert result.exit_code == 1 and "unscoped cursor" in result.output
+    assert _bucket_keys() == []
+    assert runner.invoke(cli, [*cmd, "--allow-new-destination"]).exit_code == 0
+    assert _get_meta(sid)["parts"][0]["cursor_range"][0] == 0
+    assert json.loads(legacy.read_text()) == old
+    # Simulate upgrading an existing v0.2.5 bucket with obsolete unscoped state.
+    for p in session_mod.STATE_DIR.glob("*.*.json"):
+        p.unlink()
+    legacy.write_text(json.dumps({**old, "cursor": 0}))
+    with sess.open("ab") as f:
+        f.write(b'{"content":"next"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    assert _get_meta(sid)["parts"][1]["cursor_range"][0] == old["cursor"]
+
+
+def test_session_list_and_harness_collision(cli_env):
+    runner, cwd, sess, sid = cli_env
+    sess.write_bytes(b'{"content":"first project"}\n')
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    assert runner.invoke(cli, cmd).exit_code == 0
+    dated = Path.home() / ".codex" / "sessions" / "2026" / "06" / "30"
+    dated.mkdir(parents=True)
+    other = dated / f"rollout-2026-06-30T12-00-00-{sid}.jsonl"
+    other.write_bytes(b'{"content":"second project"}\n')
+    (dated / "rollout-2026-06-30T12-00-01-unrelated.jsonl").write_bytes(b'{"content":"wrong"}\n')
+    result = runner.invoke(cli, ["session", "mirror", "--harness", "codex", "--session-id", sid])
+    assert result.exit_code == 0, result.output
+    assert len(list(session_mod.STATE_DIR.glob("*.json"))) == 2
+    assert not any("unrelated" in key for key in _bucket_keys())
+    assert runner.invoke(cli, ["session", "list"]).output.count(sid) == 2
+    for command in ["show", "stop", "replay", "compact"]:
+        ambiguous = runner.invoke(cli, ["session", command, sid])
+        assert ambiguous.exit_code == 1 and "--harness" in ambiguous.output
+    replay = runner.invoke(cli, ["session", "replay", sid, "--harness", "codex"])
+    assert replay.exit_code == 0 and "second project" in replay.output
+    assert "first project" not in replay.output
+    assert runner.invoke(cli, ["session", "stop", sid, "--harness", "codex"]).exit_code == 0
+    assert len(list(session_mod.STATE_DIR.glob("*.json"))) == 1
+
+
+def test_partial_record_is_held_for_redaction(cli_env):
+    runner, cwd, sess, sid = cli_env
+    sess.write_bytes(b'{"key":"AKIAIOSFOD')
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    result = runner.invoke(cli, cmd)
+    assert result.exit_code == 0 and "unfinished" in result.output
+    assert _bucket_keys() == []
+    with sess.open("ab") as f:
+        f.write(b'NN7EXAMPLE"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    assert _get_meta(sid)["redaction_counts"] == {"aws_access_key": 1}
+    sess.write_bytes(b"")
+    result = runner.invoke(cli, cmd)
+    assert result.exit_code == 1 and "shrank" in result.output
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_legacy_partial_cursor_never_uploads_a_secret_suffix(cli_env, compacted):
+    runner, cwd, sess, sid = cli_env
+    # v0.2.5 could commit part of a line. Its compacted manifests omitted cursor_range.
+    partial = b'{"key":"AKIAIOSFOD'
+    sess.write_bytes(partial)
+    size = len(partial)
+    part = {"seq": 0, "uuid": "1234abcd", "uploaded_bytes": size}
+    if compacted:
+        part["compacted_from"] = 2
+    else:
+        part["cursor_range"] = [0, size]
+    meta = {
+        "session_id": sid,
+        "harness": "claude-code",
+        "source_path": str(sess),
+        "total_source_bytes": size,
+        "total_uploaded_bytes": size,
+        "parts": [part],
+    }
+    prefix = f"{PROJECT}/sessions/claude-code/{sid}/"
+    client = boto3.client("s3")
+    client.put_object(Bucket=BUCKET, Key=prefix + "part-00000-1234abcd.jsonl", Body=partial)
+    client.put_object(Bucket=BUCKET, Key=prefix + "meta.json", Body=json.dumps(meta))
+    before = _bucket_keys()
+    for suffix in (b"", b'NN7EXAMPLE"}\n'):
+        sess.write_bytes(partial + suffix)
+        result = runner.invoke(cli, ["session", "mirror", "--cwd", str(cwd)])
+        assert result.exit_code == 1 and "partial JSONL record" in result.output
+        assert "AKIA" not in result.output and "EXAMPLE" not in result.output
+        assert _bucket_keys() == before and _get_meta(sid) == meta
+        assert not list(session_mod.STATE_DIR.glob("*.json"))
+
+
+@pytest.mark.parametrize("action", ["stop", "interrupt", "compact"])
+def test_manifest_updates_preserve_overlapping_uploads(cli_env, monkeypatch, action):
+    """Attempt a real flush just before the CLI publishes its updated manifest."""
+    fcntl = pytest.importorskip("fcntl")
+    runner, cwd, sess, sid = cli_env
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    for i in (1, 2):
+        with sess.open("a") as stream:
+            stream.write(json.dumps({"content": f"entry-{i}"}) + "\n")
+        assert runner.invoke(cli, cmd).exit_code == 0
+
+    store, cfg = session_mod.get_store()
+    monkeypatch.setattr(session_mod, "get_store", lambda: (store, cfg))
+    harness = session_mod.get_harness("claude-code")
+    session = harness.active_session(cwd)
+
+    def flush():
+        return session_mod.mirror_once(
+            store, cfg, harness, "claude-code", session, state_dir=session_mod.STATE_DIR
+        )
+
+    # Avoid blocking the test on a contended lock. Retry a deferred writer after release.
+    flock = fcntl.flock
+    monkeypatch.setattr(fcntl, "flock", lambda fd, op: flock(fd, op | fcntl.LOCK_NB))
+    put = store.put_json
+    deferred = False
+
+    def publish(key, meta):
+        nonlocal deferred
+        monkeypatch.setattr(store, "put_json", put)
+        with sess.open("a") as stream:
+            stream.write('{"content":"entry-3"}\n')
+        try:
+            assert flush()
+        except BlockingIOError:
+            deferred = True
+        put(key, meta)
+
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(store, "put_json", publish)
+    if action == "interrupt":
+        monkeypatch.setattr(session_mod.time, "sleep", interrupt)
+        args = [*cmd, "--follow"]
+    else:
+        args = ["session", action, sid]
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+    if deferred:
+        assert flush()
+    replay = runner.invoke(cli, ["session", "replay", sid])
+    assert replay.exit_code == 0 and "uncommitted" not in replay.output
+    assert all(replay.output.count(f"entry-{i}") == 1 for i in (1, 2, 3))
+
+
+def test_missing_committed_part_blocks_replay_append_and_compaction(cli_env):
+    runner, cwd, sess, sid = cli_env
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    sess.write_bytes(b'{"content":"hello"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    key = next(k for k in _bucket_keys() if "/part-" in k)
+    boto3.client("s3").delete_object(Bucket=BUCKET, Key=f"{PROJECT}/{key}")
+    with sess.open("ab") as f:
+        f.write(b'{"content":"again"}\n')
+    for args in (
+        ["session", "show", sid],
+        ["session", "replay", sid],
+        ["session", "compact", sid],
+        cmd,
+    ):
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 1 and "missing part" in result.output
+    assert len(_get_meta(sid)["parts"]) == 1
+
+
+def test_interrupted_metadata_update_does_not_duplicate_replay(cli_env, monkeypatch):
+    from tracecraft.s3 import S3
+
+    runner, cwd, sess, sid = cli_env
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    sess.write_bytes(b'{"content":"hello"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    with sess.open("ab") as f:
+        f.write(b'{"content":"again"}\n')
+
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("interrupted before metadata")
+
+    with monkeypatch.context() as edit:
+        edit.setattr(S3, "put_json", interrupt)
+        assert runner.invoke(cli, cmd).exit_code != 0
+    assert len([k for k in _bucket_keys() if "/part-" in k]) == 2
+    assert runner.invoke(cli, cmd).exit_code == 0
+    replay = runner.invoke(cli, ["session", "replay", sid])
+    assert "uncommitted" in replay.output
+    assert replay.output.count("hello") == replay.output.count("again") == 1
+
+
+def test_local_replay_handles_harnesses_and_hides_tool_details(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_mod, "get_store", lambda: pytest.fail("store touched"))
+    path = tmp_path / "synthetic.jsonl"
+    rows = [
+        {
+            "timestamp": "09:14",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Claude text"},
+                    {"type": "tool_use", "name": "Read", "input": {"path": "private_file"}},
+                ],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Codex text"}],
+            },
+        },
+        {
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "OpenClaw text"}],
+            },
+        },
+        {
+            "role": "assistant",
+            "content": "Hermes text\x1b[C",
+            "timestamp": 1234,
+            "tool_calls": "sensitive",
+        },
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows) + "{\n")
+    args = ["session", "replay", "--file", str(path)]
+    run = CliRunner()
+    result = run.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert all(
+        t in result.output
+        for t in (
+            "09:14",
+            "Claude text",
+            "Read",
+            "Codex text",
+            "OpenClaw text",
+            "Hermes text",
+            "invalid JSON",
+        )
+    )
+    assert all(t not in result.output for t in ("private_file", "sensitive", "\x1b"))
+    result = run.invoke(cli, [*args, "--tail", "2", "--tools"])
+    assert result.exit_code == 0 and "sensitive" in result.output and "Claude" not in result.output
+
+
+def test_ambiguous_encoded_project_fails_closed(cli_env):
+    runner, cwd, sess, _ = cli_env
+    alternate = cwd.parent / "project.other"
+    sess.write_text(json.dumps({"cwd": str(alternate), "content": "wrong project"}) + "\n")
+    run = runner.invoke(cli, ["session", "mirror", "--cwd", str(cwd)])
+    assert run.exit_code == 1 and "another project" in run.output
+    assert not _bucket_keys()
+
+
+def test_follow_skips_unchanged_remote_reads(cli_env, monkeypatch):
+    runner, cwd, sess, _ = cli_env
+    sess.write_bytes(b'{"content":"first"}\n')
+    from unittest.mock import Mock
+
+    mirror = Mock(wraps=session_mod.mirror_once)
+    monkeypatch.setattr(session_mod, "mirror_once", mirror)
+
+    # Three polls, with one unchanged cycle between two appends.
+    def pause(_):
+        pause.cycles += 1
+        if pause.cycles == 2:
+            with sess.open("ab") as stream:
+                stream.write(b'{"content":"second"}\n')
+        if pause.cycles == 3:
+            raise KeyboardInterrupt
+
+    pause.cycles = 0
+    monkeypatch.setattr(session_mod.time, "sleep", pause)
+    run = runner.invoke(cli, ["session", "mirror", "--cwd", str(cwd), "--all"])
+    assert run.exit_code == 0 and mirror.call_count == 2
+    assert "2 part(s) uploaded this run" in run.output
+
+
+def test_duplicate_local_rollout_id_rejected(cli_env):
+    runner, *_ = cli_env
+    day = Path.home() / ".codex" / "sessions" / "2026" / "01" / "01"
+    day.mkdir(parents=True)
+    for n in range(2):
+        (day / f"rollout-2026-01-01T12-00-0{n}-same.jsonl").write_text("{}\n")
+    result = runner.invoke(cli, ["session", "mirror", "--harness", "codex", "--session-id", "same"])
+    assert result.exit_code == 1 and "Multiple local files" in result.output
+    assert not _bucket_keys()
+
+
+def test_restart_after_stop_and_compact_preserves_position(cli_env):
+    runner, cwd, sess, sid = cli_env
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    for i in range(3):
+        with sess.open("a") as stream:
+            stream.write(json.dumps({"content": f"entry-{i}"}) + "\n")
+        assert runner.invoke(cli, cmd).exit_code == 0
+    assert runner.invoke(cli, ["session", "compact", sid, "--keep-tail", "1"]).exit_code == 0
+    assert runner.invoke(cli, ["session", "compact", sid]).exit_code == 0
+    assert runner.invoke(cli, ["session", "stop", sid]).exit_code == 0
+    with sess.open("a") as stream:
+        stream.write('{"content":"entry-3"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    replay = runner.invoke(cli, ["session", "replay", sid])
+    assert replay.exit_code == 0 and replay.output.count("entry-") == 4
+    assert _get_meta(sid)["ended_at"] is None
+
+
+def test_hermes_mirror_preserves_rowid_and_resumes_after_compaction(cli_env, tmp_path, monkeypatch):
+    import sqlite3
+
+    runner, *_ = cli_env
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    db = sqlite3.connect(tmp_path / "state.db")
+    try:
+        db.executescript("""
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT);
+            INSERT INTO sessions VALUES ('first',0),('other',1);
+            INSERT INTO messages VALUES (1,'first','user','first entry');
+            INSERT INTO messages VALUES (2,'other','user','private');
+            """)
+        cmd = [
+            "session",
+            "mirror",
+            "--harness",
+            "hermes",
+            "--session-id",
+            "first",
+            "--min-bytes",
+            "10",
+        ]
+        first = runner.invoke(cli, cmd)
+        assert first.exit_code == 0 and "uploaded part" in first.output
+        for n in (4, 9):
+            db.execute(
+                "INSERT INTO messages VALUES (?, 'first', 'assistant', ?)", (n, f"entry-{n}")
+            )
+            db.commit()
+            assert runner.invoke(cli, cmd).exit_code == 0
+            if n == 4:
+                assert runner.invoke(cli, ["session", "compact", "first"]).exit_code == 0
+        replay = runner.invoke(cli, ["session", "replay", "first"])
+        assert replay.exit_code == 0
+        assert all(replay.output.count(text) == 1 for text in ("first entry", "entry-4", "entry-9"))
+        assert "private" not in replay.output
+    finally:
+        db.close()
+
+
+def test_append_with_mismatched_project_never_uploads(cli_env):
+    runner, cwd, session, sid = cli_env
+    session.write_text(json.dumps({"sessionId": sid, "cwd": str(cwd)}) + "\n")
+    args = ["session", "mirror", "--cwd", str(cwd), "--session-id", sid]
+    assert runner.invoke(cli, args).exit_code == 0
+    before = _bucket_keys()
+    with session.open("a") as f:
+        f.write(json.dumps({"sessionId": sid, "cwd": str(cwd.parent / "different-project")}) + "\n")
+    res = runner.invoke(cli, args)
+    assert res.exit_code == 1 and "another project" in res.output
+    assert _bucket_keys() == before
+
+
+@pytest.mark.parametrize("keep_checkpoint", [True, False])
+def test_replaced_rollout_does_not_splice_a_different_session(cli_env, keep_checkpoint):
+    runner, *_ = cli_env
+    path = Path.home() / ".codex/sessions/2026/12/12/rollout-2026-12-12T01-01-01-chat.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'{"role":"user","content":"first"}\n')
+    cmd = ["session", "mirror", "--harness", "codex", "--session-id", "chat"]
+    assert runner.invoke(cli, cmd).exit_code == 0
+    before = _bucket_keys()
+    if not keep_checkpoint:
+        next(session_mod.STATE_DIR.glob("*.json")).unlink()
+    path.rename(path.with_suffix(".old"))
+    path.write_bytes(b'{"role":"user","content":"other"}\n{"role":"user","content":"recent"}\n')
+    result = runner.invoke(cli, cmd)
+    assert result.exit_code == 1 and "source changed" in result.output
+    assert _bucket_keys() == before
+    replay = runner.invoke(cli, ["session", "replay", "chat"])
+    assert replay.exit_code == 0 and "first" in replay.output and "recent" not in replay.output
+
+
+def test_resume_rejects_same_encoded_directory_even_without_new_cwd(cli_env):
+    runner, cwd, _, sid = cli_env
+    project, other = cwd / "work.A", cwd / "work-A"
+    assert _encode_cwd(project) == _encode_cwd(other)
+    source = cwd.parent / "dot-claude" / "projects" / _encode_cwd(project) / f"{sid}.jsonl"
+    source.parent.mkdir()
+    source.write_text(json.dumps({"cwd": str(project), "content": "first"}) + "\n")
+    cmd = ["session", "mirror", "--session-id", sid, "--cwd"]
+    assert runner.invoke(cli, [*cmd, str(project)]).exit_code == 0
+    before = _get_meta(sid)
+    with source.open("a") as stream:
+        stream.write('{"content":"no directory hint"}\n')
+    result = runner.invoke(cli, [*cmd, str(other)])
+    assert result.exit_code == 1 and "another project" in result.output
+    assert _get_meta(sid) == before
+
+
+def test_checkpoint_recovery_normalizes_mixed_redaction_then_appends_locally(cli_env, monkeypatch):
+    runner, cwd, source, sid = cli_env
+    cmd = ["session", "mirror", "--cwd", str(cwd)]
+    token = "AKIAIOSFODNN7EXAMPLE"
+    for args in ([], ["--no-redact"]):
+        with source.open("a") as stream:
+            stream.write(json.dumps({"content": token}) + "\n")
+        assert runner.invoke(cli, [*cmd, *args]).exit_code == 0
+    assert runner.invoke(cli, ["session", "compact", sid]).exit_code == 0
+    state = next(session_mod.STATE_DIR.glob("*.json"))
+    assert token not in state.read_text() and "source_check" not in _get_meta(sid)
+    state.write_text("{}")  # old checkpoint, no continuity check
+    with source.open("a") as stream:
+        stream.write('{"content":"after recovery"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    assert json.loads(state.read_text())["source_check"]
+    # Normal appends should not need historical part downloads.
+    from tracecraft.s3 import S3
+
+    monkeypatch.setattr(S3, "get_file", lambda *_: pytest.fail("Unexpected old part download"))
+    with source.open("a") as stream:
+        stream.write('{"content":"normal append"}\n')
+    assert runner.invoke(cli, cmd).exit_code == 0
+    assert _get_meta(sid)["total_source_bytes"] == source.stat().st_size
+
+
+def test_hermes_follow_retries_empty_read_at_same_row_id(cli_env, monkeypatch):
+    import sqlite3
+
+    from tracecraft.harness.hermes import HermesHarness
+
+    runner, *_ = cli_env
+    path = Path.home() / ".hermes/state.db"
+    path.parent.mkdir()
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT);
+        INSERT INTO sessions VALUES ('one',0);
+        INSERT INTO messages VALUES (1,'one','user','retried');
+    """)
+    db.close()
+    original = HermesHarness.read_new
+    attempts = []
+    sleeps = iter([None, None])
+
+    def read(self, sess, cursor):
+        attempts.append(cursor)
+        if len(attempts) == 1:
+            return b"", cursor
+        return original(self, sess, cursor)
+
+    def wait(_):
+        if next(sleeps, False) is False:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(HermesHarness, "read_new", read)
+    monkeypatch.setattr(session_mod.time, "sleep", wait)
+    cmd = ["session", "mirror", "--harness", "hermes", "--session-id", "one"]
+    result = runner.invoke(cli, [*cmd, "--follow"])
+    assert result.exit_code == 0 and attempts == [0, 0]
+    replay = runner.invoke(cli, ["session", "replay", "one"])
+    assert replay.exit_code == 0 and replay.output.count("retried") == 1

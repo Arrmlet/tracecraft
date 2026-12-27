@@ -42,8 +42,10 @@ class ClaudeCodeHarness(FileTailHarness):
 
     def discover(self, cwd: Path) -> list[Session]:
         pdir = self._project_dir(cwd)
-        if not pdir.is_dir():
+        if pdir.is_symlink() or not pdir.is_dir():
             return []
         return [
-            Session(path=jsonl, session_id=jsonl.stem, cwd=cwd) for jsonl in pdir.glob("*.jsonl")
+            Session(path=jsonl, session_id=jsonl.stem, cwd=cwd)
+            for jsonl in pdir.glob("*.jsonl")
+            if not jsonl.is_symlink() and jsonl.is_file()
         ]

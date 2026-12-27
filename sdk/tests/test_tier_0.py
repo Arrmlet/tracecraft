@@ -14,6 +14,7 @@ Run from repo root:
 import importlib
 import json
 import pathlib
+import subprocess
 
 import boto3
 import pytest
@@ -189,7 +190,7 @@ def test_fix3_init_reads_aws_env_vars(monkeypatch, tmp_path, s3_env):
 
 def test_fix4_gitignore_appended_in_git_repo(monkeypatch, tmp_path, s3_env):
     """When cwd is a git repo, init appends .tracecraft.json to .gitignore."""
-    (tmp_path / ".git").mkdir()
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
@@ -217,7 +218,7 @@ def test_fix4_gitignore_appended_in_git_repo(monkeypatch, tmp_path, s3_env):
 
 def test_fix4_gitignore_not_duplicated(monkeypatch, tmp_path, s3_env):
     """If .gitignore already lists .tracecraft.json, init does not duplicate."""
-    (tmp_path / ".git").mkdir()
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
     (tmp_path / ".gitignore").write_text("node_modules\n.tracecraft.json\n")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
@@ -294,3 +295,62 @@ def test_fix5_pyproject_drops_dead_extras():
     text = (repo_root / "sdk" / "pyproject.toml").read_text()
     for forbidden in ("crewai = [", "langgraph = [", "claude-sdk = [", "all = ["):
         assert forbidden not in text, f"pyproject still declares: {forbidden}"
+
+
+def _init_with_profile(path):
+    return CliRunner().invoke(
+        init_cmd,
+        ["--endpoint", MOTO_ENDPOINT, "--bucket", BUCKET, "--agent", "a", "--project", PROJECT],
+        env={"TRACECRAFT_CONFIG": str(path), "AWS_SECRET_ACCESS_KEY": "testing"},
+    )
+
+
+@pytest.mark.parametrize("name", ["production.json", "!prod[1]*.json", "#config?.json"])
+def test_init_protects_exact_config_in_another_checkout(tmp_path, s3_env, name):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    profile = tmp_path / "config" / name
+    for _ in range(2):
+        result = _init_with_profile(profile)
+        assert result.exit_code == 0, result.output
+        assert json.loads(profile.read_text())["secret_key"] == "testing"
+        subprocess.run(["git", "check-ignore", "-q", "--", profile], cwd=tmp_path, check=True)
+    assert not (pathlib.Path.cwd() / ".gitignore").exists()
+    assert (
+        subprocess.run(
+            ["git", "check-ignore", "-q", "--", "config/!prod1foo.json"], cwd=tmp_path
+        ).returncode
+        == 1
+    )
+
+
+def test_init_refuses_tracked_config_even_when_ignored(tmp_path, s3_env, store):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    path = tmp_path / "production.json"
+    path.write_text("original")
+    subprocess.run(["git", "add", "--", path], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_text("*.json\n")
+    result = _init_with_profile(path)
+    assert result.exit_code == 1 and "tracked" in result.output
+    assert path.read_text() == "original"
+    assert not store.list_keys("agents/")
+
+
+def test_init_refuses_unsafe_ignore_file(tmp_path, s3_env):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    other = tmp_path / "other"
+    other.write_text("original")
+    (tmp_path / ".gitignore").symlink_to(other)
+    path = tmp_path / "prod.json"
+    result = _init_with_profile(path)
+    assert result.exit_code == 1 and ".gitignore" in result.output
+    assert not path.exists() and other.read_text() == "original"
+
+
+def test_conditional_s3_repair_of_oversize_memory(store):
+    from tracecraft.records import remember
+
+    key = "memory/price.json"
+    old = {"version": "v1", "value": "x" * 65536}
+    store.put_json(key, old)
+    remember(store, "agent", "price", "cents", expected=old)
+    assert store.get_json(key)["value"] == "cents"

@@ -2,8 +2,8 @@
 
 The bucket layout is a cross-invocation protocol — keys written by one command
 are parsed by another, possibly on a different machine, possibly months later.
-Everything that writes or interprets that layout lives here so a format change
-is a one-file change, and so CLI modules never have to import each other.
+The records, context and mirror modules extend this layout with handoff, memory
+and session data so CLI modules never have to import each other.
 This module must not import from tracecraft.cli.
 """
 
@@ -12,6 +12,12 @@ import uuid
 from datetime import datetime, timezone
 
 import click
+
+
+# New decisions and snapshots must fit the smallest reader. Only the edit path
+# accepts larger existing objects so older versions can be repaired in place.
+MEMORY_BYTES = 64 * 1024
+MEMORY_EDIT_BYTES = 1024 * 1024
 
 
 def now_iso():

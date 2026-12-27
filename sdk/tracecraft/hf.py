@@ -68,9 +68,17 @@ class HF:
                 raise
             self._raise_write_error(e)
 
-    def get_json(self, key):
+    def get_json(self, key, *, max_bytes=None):
         try:
             path = self._path(key)
+            if max_bytes is not None:
+                # The MCP process outlives a single invocation. Bypass cached directory metadata.
+                self.fs.invalidate_cache()
+                with self.fs.open(path, "rb", block_size=max_bytes) as f:
+                    data = f.read(max_bytes + 1)
+                    if len(data) > max_bytes:
+                        raise ValueError("JSON record exceeds read budget")
+                    return json.loads(data)
             if not self.fs.exists(path):
                 return None
             with self.fs.open(path, "r") as f:
@@ -113,6 +121,9 @@ class HF:
         no separate exists() round-trip.
         """
         try:
+            # Long-lived workspaces and listeners must see other machines’ writes.
+            if hasattr(self.fs, "invalidate_cache"):
+                self.fs.invalidate_cache()
             path = self._path(prefix)
             base_prefix = f"buckets/{self.bucket}/{self.project}/"
 

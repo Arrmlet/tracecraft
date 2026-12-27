@@ -2,11 +2,12 @@
 
 import subprocess
 import time
-from datetime import datetime, timezone
+from pathlib import Path
 
 import click
 
 from tracecraft.protocol import effective_status, normalize_step_id
+from tracecraft.records import acquire, checkout, finish
 from tracecraft.s3 import PreconditionFailed
 from tracecraft.store import get_store
 
@@ -42,26 +43,13 @@ def claim(step_id):
     agent = cfg["agent_id"]
     sid = normalize_step_id(step_id)
 
-    now = datetime.now(timezone.utc).isoformat()
     try:
-        store.put_json(
-            f"steps/{sid}/claim.json",
-            {"agent": agent, "claimed_at": now},
-            if_none_match=True,
-        )
+        acquire(store, sid, agent)
     except PreconditionFailed:
         existing = store.get_json(f"steps/{sid}/claim.json") or {}
         owner = existing.get("agent", "unknown")
         raise click.ClickException(f"Step {step_id} already claimed by {owner}")
 
-    store.put_json(
-        f"steps/{sid}/status.json",
-        {
-            "status": "in_progress",
-            "agent": agent,
-            "started_at": now,
-        },
-    )
     click.echo(f"Claimed step {step_id} as {agent}")
     if cfg.get("backend") == "hf":
         # The claim is best-effort on HF (no conditional-write); don't let the
@@ -79,6 +67,12 @@ def claim(step_id):
 @click.option("--note", default="", help="Handoff note for the next agent (free text)")
 @click.option("--to", "next_agent", default=None, help="Agent this step hands off to")
 @click.option("--next-action", default=None, help="One line: what the next agent should do first")
+@click.option(
+    "--memory-key",
+    "memory_keys",
+    multiple=True,
+    help="Link an existing shared fact at this version. Repeat for up to eight keys.",
+)
 @click.option("--blocked", is_flag=True, help="Mark the step blocked rather than complete")
 @click.option(
     "--needs-review", is_flag=True, help="Mark the step as needing review rather than complete"
@@ -94,7 +88,15 @@ def claim(step_id):
     help="Complete a step claimed by a different agent (e.g. the claim-holder crashed).",
 )
 def complete(
-    step_id, note, next_agent, next_action, blocked, needs_review, changed_files_from_git, force
+    step_id,
+    note,
+    next_agent,
+    next_action,
+    blocked,
+    needs_review,
+    changed_files_from_git,
+    force,
+    memory_keys,
 ):
     """Mark a step complete (or blocked / needs-review) and write a handoff record.
 
@@ -109,46 +111,21 @@ def complete(
 
     store, cfg = get_store()
     agent = cfg["agent_id"]
-    sid = normalize_step_id(step_id)
-    now = datetime.now(timezone.utc).isoformat()
-
-    # A step belongs to whoever claimed it — without this check any agent
-    # could mark any step complete and silently steal/clobber someone's work.
-    claim_doc = store.get_json(f"steps/{sid}/claim.json")
-    if claim_doc and claim_doc.get("agent") not in (None, agent) and not force:
-        raise click.ClickException(
-            f"Step {step_id} is claimed by '{claim_doc['agent']}', not '{agent}'. "
-            f"Pass --force to complete it anyway (e.g. if the claim-holder crashed)."
-        )
-
     state = "blocked" if blocked else "needs_review" if needs_review else "complete"
-
-    # Status reflects the real outcome (not always "complete").
-    existing = store.get_json(f"steps/{sid}/status.json") or {}
-    status_doc = {
-        "status": state,
-        "agent": agent,
-        "started_at": existing.get("started_at", now),
-    }
-    if state == "complete":
-        status_doc["completed_at"] = now
-    store.put_json(f"steps/{sid}/status.json", status_doc)
-
-    # Handoff record — schema v2. All v2 keys optional; old readers/handoffs
-    # keep working. changed_files is git-derived (never agent-typed).
-    handoff = {
-        "schema": 2,
-        "from_agent": agent,
-        "from_step": step_id,
-        "next_agent": next_agent,
-        "state": state,
-        "next_action": next_action,
-        "note": note,
-        "created_at": now,
-    }
-    if changed_files_from_git:
-        handoff["changed_files"] = _git_changed_files()
-    store.put_json(f"steps/{sid}/handoff.json", handoff)
+    files = _git_changed_files() if changed_files_from_git else None
+    finish(
+        store,
+        step_id,
+        agent,
+        state=state,
+        note=note,
+        next_agent=next_agent,
+        next_action=next_action,
+        memory_keys=memory_keys,
+        revision=checkout(Path.cwd()),
+        changed_files=files,
+        force=force,
+    )
 
     label = {"complete": "Completed", "blocked": "Blocked", "needs_review": "Needs review on"}[
         state
@@ -157,7 +134,7 @@ def complete(
     if next_agent:
         msg += f" → handed off to {next_agent}"
     if changed_files_from_git:
-        msg += f" ({len(handoff['changed_files'])} changed file(s))"
+        msg += f" ({len(files)} changed file(s))"
     click.echo(msg)
 
 
