@@ -4,11 +4,17 @@ import click
 
 from tracecraft import __version__
 from tracecraft.cli.context import context, handoff
+from tracecraft.cli.hooks import hooks
 from tracecraft.cli.init_cmd import init_cmd
 from tracecraft.cli.memory import memory
+from tracecraft.cli.mcp import mcp
 from tracecraft.demo import demo
 from tracecraft.cli.agents import agents
 from tracecraft.cli.messages import send, inbox
+from tracecraft.cli.task import task
+from tracecraft.cli.thread import thread as thread_command
+from tracecraft.cli.workspace import workspace as workspace_command
+from tracecraft.cli.library import library as library_command
 from tracecraft.cli.steps import claim, complete, step_status, wait_for
 from tracecraft.cli.artifacts import artifact
 from tracecraft.cli.session import session as session_group
@@ -27,10 +33,12 @@ BANNER = """
 @click.version_option(version=__version__)
 @click.pass_context
 def cli(ctx):
-    """Record sessions, share project memory and coordinate agents."""
+    """Search conversations, share project memory and coordinate agents."""
     if ctx.invoked_subcommand is None:
         click.echo(BANNER)
-        click.echo("  \033[36mRecord sessions, share project memory and coordinate agents.\033[0m")
+        click.echo(
+            "  \033[36mSearch conversations, share project memory and coordinate agents.\033[0m"
+        )
         click.echo()
         click.echo("  \033[1mCommands:\033[0m")
         click.echo("    init           Configure local/S3/HF backend + project + agent")
@@ -38,10 +46,17 @@ def cli(ctx):
             "    session        Inspect and record sessions (local/mirror/list/show/replay/compact/stop)"
         )
         click.echo("    demo           Recover synthetic work and race two clients offline")
+        click.echo("    mcp            Serve approved handoffs over read-only stdio")
         click.echo("    context        Review steps, decisions and revisions (--step/--json)")
         click.echo("    handoff        Read existing handoffs (list/show)")
+        click.echo("    hooks          Generate opt-in recording and reminder commands")
         click.echo("    status         One-screen view: agents, steps, mail, sessions")
-        click.echo("    memory         Set and inspect versioned decisions and their history")
+        click.echo(
+            "    memory         Capture and recall decisions, inspect candidates and history"
+        )
+        click.echo("    thread         Ask, review, discuss and save a confirmed decision")
+        click.echo("    library        Index and search conversations or export Markdown")
+        click.echo("    workspace      Browse, reply and resolve in your browser (--demo)")
         click.echo("    agents         Who's online?")
         click.echo("    send           Message an agent (or _broadcast for all)")
         click.echo("    inbox          Check your messages (--new = only since last read)")
@@ -49,6 +64,7 @@ def cli(ctx):
         click.echo("    complete       Mark step done + handoff note")
         click.echo("    step-status    Check step progress")
         click.echo("    wait-for       Block until steps complete")
+        click.echo("    task           Delegate, submit and independently review work")
         click.echo("    artifact       Share files (upload/download/list)")
         click.echo()
         click.echo("  \033[2mRun 'tracecraft <command> --help' for details.\033[0m")
@@ -57,9 +73,15 @@ def cli(ctx):
 
 cli.add_command(init_cmd, "init")
 cli.add_command(demo)
+cli.add_command(mcp)
 cli.add_command(context)
 cli.add_command(handoff)
+cli.add_command(hooks)
 cli.add_command(memory)
+cli.add_command(task)
+cli.add_command(thread_command)
+cli.add_command(workspace_command)
+cli.add_command(library_command)
 cli.add_command(agents)
 cli.add_command(send)
 cli.add_command(inbox)

@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"id":"second-credit","query":"The buyer already got some money back. How much of the payment is still refundable?","files":["payments/balance.py"],"expect":["refund.partial"]},
+    {"id":"finance-download","query":"The finance team says accented names in their CSV broke again. What does the reader accept?","files":[],"expect":["export.delimiter"]},
+    {"id":"event-replay","query":"Two tracking callbacks for the same parcel showed up after a reconnect. Should the second one be dropped?","files":[],"expect":["webhook.identity"]},
+    {"id":"split-cancellation","query":"The first box in a split shipment has gone out. Does that close the order, and can that box still be cancelled?","files":["shipping/fulfillment.py","shipping/cancel.py"],"expect":["fulfillment.partial","warehouse.cancel"]},
+    {"id":"receipt-logs","query":"Support wants to see the full recipient on delivery exceptions. Which fields have to stay hidden?","files":["observability/logging.py:72"],"expect":["mail.redact"]},
+    {"id":"resuming-reindex","query":"The migration crashed halfway. Where can we pick up the old orders without skipping any?","files":[],"expect":["db.resume"]},
+    {"id":"currency-regression","query":"Do I round discounts after adding them together, and how do I submit the resulting amount?","files":["api/checkout.py:154"],"expect":["money.round","price.wire"]},
+    {"id":"stale-translation","query":"A shopper still gets stale product data in the wrong locale after a change. Remind me what invalidates cached content and what isolates each language.","files":[],"expect":["catalog.invalidate","catalog.partition"]},
+    {"id":"inventory-resume","query":"Restarting the stock feed can replay old records. Which field lets us disregard late arrivals?","files":[],"expect":["inventory.snapshot"]},
+    {"id":"unknown-tax-rate","query":"What is the exact sales tax rate in Quebec for next quarter?","files":["pricing/tax.py"],"expect":[]},
+    {"id":"unknown-backup","query":"When did the warehouse team last test its disaster recovery backups?","files":[],"expect":[]},
+    {"id":"unknown-kiosk","query":"Do our in-store kiosks support contactless cards?","files":["terminal/pinpad.rs"],"expect":[]}
+  ]
+}

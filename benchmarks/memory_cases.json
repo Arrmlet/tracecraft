@@ -1,0 +1,245 @@
+{
+  "project": "Parcel, a synthetic multi-tenant commerce service",
+  "notes": [
+    {
+      "key": "price.wire",
+      "value": "The checkout endpoint accepts decimal dollars in the total field. The browser formats two decimal places.",
+      "source": "docs/checkout-v1.md",
+      "files": ["api/checkout.py", "web/cart.ts"],
+      "kind": "decision"
+    },
+    {
+      "key": "stock.hold",
+      "value": "Reserve inventory for ten minutes. The reservation worker reads a duration expressed in milliseconds.",
+      "source": "docs/reservations.md",
+      "files": ["inventory/reserve.py", "workers/expire.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "mail.backoff",
+      "value": "Retry failed receipt email deliveries at 1, 5 and 30 minutes. Move permanent bounces straight to the dead letter queue.",
+      "source": "workers/test_receipts.py",
+      "files": ["workers/receipts.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "webhook.identity",
+      "value": "Deduplicate shipping webhook requests using the parcel identifier for one hour.",
+      "source": "docs/carriers.md",
+      "files": ["shipping/webhook.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "catalog.partition",
+      "value": "Include the tenant and locale in every catalog cache key. Omitting the locale served German product descriptions to French shoppers.",
+      "source": "tests/catalog/test_locale.py",
+      "files": ["catalog/cache.py", "catalog/products.py"],
+      "kind": "failure"
+    },
+    {
+      "key": "search.visibility",
+      "value": "Filter search by tenant and exclude archived products before applying the result limit. The index is shared across all stores.",
+      "source": "tests/search/test_tenant.py",
+      "files": ["search/query.py"],
+      "kind": "constraint"
+    },
+    {
+      "key": "refund.retry",
+      "value": "Payment gateway refunds must reuse the same request identifier on retries. A timeout can occur after the provider has already issued the credit.",
+      "source": "docs/refunds.md",
+      "files": ["payments/refund.py"],
+      "kind": "constraint"
+    },
+    {
+      "key": "upload.ceiling",
+      "value": "Reject product images larger than 12 MiB at the application boundary. The upload proxy has no smaller limit.",
+      "source": "docs/files.md",
+      "files": ["media/upload.py", "infra/proxy.conf"],
+      "kind": "decision"
+    },
+    {
+      "key": "money.round",
+      "value": "Round each line discount to the nearest minor currency unit with half-even rounding before summing. The tax calculator consumes those rounded lines.",
+      "source": "tests/pricing/test_discount.py",
+      "files": ["pricing/discount.py", "api/checkout.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "invoice.zone",
+      "value": "Use the merchant's local calendar date for printed invoices. Keep database timestamps in UTC even across daylight saving transitions.",
+      "source": "docs/billing.md",
+      "files": ["billing/invoice.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "export.delimiter",
+      "value": "The accounting import accepts semicolon delimited CSV with a UTF-8 byte order mark.",
+      "source": "docs/legacy-import.md",
+      "files": ["billing/export.py"],
+      "kind": "constraint"
+    },
+    {
+      "key": "auth.browser",
+      "value": "Store browser session cookies on the root path with Secure, HttpOnly and SameSite=Lax. Embedded checkout reads a separate short-lived token.",
+      "source": "tests/auth/test_cookie.py",
+      "files": ["auth/session.py", "web/login.ts"],
+      "kind": "decision"
+    },
+    {
+      "key": "warehouse.cancel",
+      "value": "After dispatch the warehouse rejects cancellation. Create a return authorization instead of moving a shipped parcel back to pending.",
+      "source": "docs/dispatch.md",
+      "files": ["shipping/cancel.py", "inventory/returns.py"],
+      "kind": "finding"
+    },
+    {
+      "key": "auth.mobile",
+      "value": "Mobile clients may reuse a refresh token until the end of the thirty-day session.",
+      "source": "docs/mobile-v1.md",
+      "files": ["auth/refresh.py", "mobile/session.ts"],
+      "kind": "decision"
+    },
+    {
+      "key": "price.wire",
+      "value": "The checkout endpoint requires integer cents in total_cents. Sending a decimal dollar total now causes validation to fail.",
+      "source": "contracts/checkout-v2.json",
+      "files": ["api/checkout.py", "web/cart.ts"],
+      "kind": "decision"
+    },
+    {
+      "key": "inventory.snapshot",
+      "value": "Warehouse stock snapshots carry a monotonically increasing sequence number per location. Ignore older updates even when they arrive after a reconnect.",
+      "source": "tests/inventory/test_reorder.py",
+      "files": ["inventory/snapshot.py"],
+      "kind": "finding"
+    },
+    {
+      "key": "db.online",
+      "value": "Create the orders index concurrently outside the migration transaction. The previous attempt blocked checkout writes during a production backfill.",
+      "source": "docs/orders-index.md",
+      "files": ["db/migrations/orders.py"],
+      "kind": "failure"
+    },
+    {
+      "key": "stock.hold",
+      "value": "The inventory reservation expires after 900 seconds. The worker expects hold_seconds and rejects millisecond durations.",
+      "source": "contracts/inventory.yaml",
+      "files": ["inventory/reserve.py", "workers/expire.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "fulfillment.partial",
+      "value": "A split shipment must retain the open order until all line items have a dispatch event. Never infer completion from the first parcel.",
+      "source": "tests/shipping/test_split.py",
+      "files": ["shipping/fulfillment.py"],
+      "kind": "constraint"
+    },
+    {
+      "key": "auth.throttle",
+      "value": "The login rate limiter counts failed attempts per account and IP pair. Reset the count only after successful authentication.",
+      "source": "auth/test_attempts.py",
+      "files": ["auth/attempts.py", "web/login.ts"],
+      "kind": "decision"
+    },
+    {
+      "key": "webhook.identity",
+      "value": "Deduplicate carrier webhook deliveries by event ID for seven days. Repeated parcel identifiers are valid for different tracking updates.",
+      "source": "contracts/carrier-events.json",
+      "files": ["shipping/webhook.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "mail.redact",
+      "value": "The receipt email worker must remove recipient addresses and order notes from logs, including dead letter diagnostics.",
+      "source": "docs/privacy.md",
+      "files": ["workers/receipts.py", "observability/logging.py"],
+      "kind": "constraint"
+    },
+    {
+      "key": "upload.ceiling",
+      "value": "The proxy rejects product image uploads above 8 MiB. Enforce the same limit in the application before generating thumbnails.",
+      "source": "tests/media/test_limits.py",
+      "files": ["media/upload.py", "infra/proxy.conf"],
+      "kind": "constraint"
+    },
+    {
+      "key": "refund.partial",
+      "value": "Partial refunds cannot exceed the remaining captured payment after prior credits. The gateway rounds down fractional minor units.",
+      "source": "tests/payments/test_balance.py",
+      "files": ["payments/refund.py", "payments/balance.py"],
+      "kind": "constraint"
+    },
+    {
+      "key": "tax.origin",
+      "value": "Use the delivery address to determine the tax jurisdiction. Fall back to the billing address only for digital orders.",
+      "source": "docs/tax.md",
+      "files": ["pricing/tax.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "media.cleanup",
+      "value": "Deleting an image must invalidate the thumbnail cache after storage deletion succeeds. Reversing the operations can recreate a stale preview.",
+      "source": "tests/media/test_delete.py",
+      "files": ["media/cleanup.py", "catalog/products.py"],
+      "kind": "failure"
+    },
+    {
+      "key": "auth.mobile",
+      "value": "Rotate the mobile refresh token on every exchange. A reused token revokes the session on all devices for that account.",
+      "source": "contracts/mobile-v2.yaml",
+      "files": ["auth/refresh.py", "mobile/session.ts"],
+      "kind": "decision"
+    },
+    {
+      "key": "db.resume",
+      "value": "Resume the orders backfill from the last committed primary key. Offset pagination skipped rows while new orders arrived.",
+      "source": "db/test_backfill.py",
+      "files": ["db/migrations/orders.py", "workers/backfill.py"],
+      "kind": "failure"
+    },
+    {
+      "key": "export.delimiter",
+      "value": "The accounting CSV import now requires a comma separator and UTF-8 without a byte order mark. Escape embedded quotes by doubling them.",
+      "source": "tests/billing/test_export.py",
+      "files": ["billing/export.py"],
+      "kind": "decision"
+    },
+    {
+      "key": "catalog.invalidate",
+      "value": "Publish catalog cache invalidation only after the product transaction commits. Early invalidation allowed a reader to cache the previous price.",
+      "source": "catalog/test_commit.py",
+      "files": ["catalog/products.py", "catalog/cache.py"],
+      "kind": "failure"
+    }
+  ],
+  "cases": [
+    {"id":"money-migration","query":"What amount and unit must the checkout client send now?","files":[],"expect":["price.wire"]},
+    {"id":"cart-totals","query":"Fix the cart total mismatch after line discounts and update the checkout payload.","files":["web/cart.ts","pricing/discount.py"],"expect":["price.wire","money.round"]},
+    {"id":"expiry-worker","query":"Is the old ten minute inventory hold still correct, and what unit does the worker read?","files":["workers/expire.py"],"expect":["stock.hold"]},
+    {"id":"carrier-duplicates","query":"How should we identify and retain duplicate shipping notifications from the carrier?","files":["shipping/webhook.py"],"expect":["webhook.identity"]},
+    {"id":"wrong-language","query":"Why could the product cache show a description in the wrong language for the same tenant?","files":[],"expect":["catalog.partition"]},
+    {"id":"archive-filter","query":"Where should the search result limit be applied relative to hidden products?","files":[],"expect":["search.visibility"]},
+    {"id":"refund-timeout","query":"A payment gateway refund timed out. How do I retry without issuing another credit?","files":[],"expect":["refund.retry"]},
+    {"id":"refund-balance","query":"Implement a safe partial credit retry after a timeout and cap the maximum refundable balance.","files":["payments/refund.py"],"expect":["refund.retry","refund.partial"]},
+    {"id":"bulk-upload","query":"A 10 MiB image is rejected. Which file size restriction must the proxy and handler agree on?","files":["media/upload.py"],"expect":["upload.ceiling"]},
+    {"id":"invoice-midnight","query":"Which date belongs on invoices generated at midnight around a daylight saving change?","files":[],"expect":["invoice.zone"]},
+    {"id":"csv-regression","query":"The legacy export uses semicolons. Which separator, encoding and escaping does accounting expect now?","files":[],"expect":["export.delimiter"]},
+    {"id":"browser-redirect","query":"Restore the browser session after a redirect without weakening the cookie flags.","files":["auth/session.py"],"expect":["auth.browser"]},
+    {"id":"cancel-late","query":"A shopper wants to cancel after the parcel left the warehouse. What operation remains possible?","files":[],"expect":["warehouse.cancel"]},
+    {"id":"mobile-exchange","query":"Can the mobile app resend a refresh token after an exchange?","files":[],"expect":["auth.mobile"]},
+    {"id":"event-order","query":"What protects against stale stock updates when the warehouse feed reconnects?","files":["inventory/snapshot.py"],"expect":["inventory.snapshot"]},
+    {"id":"db-restart","query":"Restart the orders backfill safely and build the index without blocking writes.","files":["db/migrations/orders.py"],"expect":["db.online","db.resume"]},
+    {"id":"split-order","query":"One of two parcels has left. Can we set the entire order to complete?","files":["shipping/fulfillment.py"],"expect":["fulfillment.partial"]},
+    {"id":"login-recovery","query":"Check the login failure counter reset and the session cookie configuration together.","files":["web/login.ts"],"expect":["auth.throttle","auth.browser"]},
+    {"id":"mail-retry","query":"How often should the receipt email worker retry delivery, and what details must be excluded from dead letter logs?","files":["workers/receipts.py"],"expect":["mail.backoff","mail.redact"]},
+    {"id":"sales-tax","query":"For digital orders missing a delivery address where should the tax jurisdiction come from?","files":[],"expect":["tax.origin"]},
+    {"id":"stale-thumbnails","query":"Delete a product image without bringing an outdated thumbnail back into cache.","files":["media/cleanup.py"],"expect":["media.cleanup"]},
+    {"id":"price-cache","query":"Fix a race that leaves an old price cached during a product transaction, while keeping store and locale isolation.","files":["catalog/cache.py"],"expect":["catalog.invalidate","catalog.partition"]},
+    {"id":"resume-export","query":"Resume this writer and check the latest format before changing it.","files":["billing/export.py"],"expect":["export.delimiter"]},
+    {"id":"join-streams","query":"Recover the two independent rules for duplicate carrier events and reordered inventory snapshots.","files":["shipping/webhook.py","inventory/snapshot.py"],"expect":["webhook.identity","inventory.snapshot"]},
+    {"id":"unrelated-accessibility","query":"What contrast ratio is required for the accessibility theme?","files":["web/theme.css"],"expect":[]},
+    {"id":"unrelated-database","query":"Which PostgreSQL major version is required for development?","files":["infra/dev.compose.yml"],"expect":[]},
+    {"id":"unrelated-runtime","query":"Which Python release should continuous integration install?","files":[],"expect":[]},
+    {"id":"unrelated-telemetry","query":"Where are distributed traces sampled and how long is telemetry retained?","files":[],"expect":[]}
+  ]
+}

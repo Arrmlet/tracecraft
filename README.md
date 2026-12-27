@@ -1,5 +1,3 @@
-
-
 # tracecraft
 
 [![PyPI](https://img.shields.io/pypi/v/tracecraft-ai)](https://pypi.org/project/tracecraft-ai/)
@@ -7,36 +5,66 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/Arrmlet/tracecraft/actions/workflows/ci.yml/badge.svg)](https://github.com/Arrmlet/tracecraft/actions/workflows/ci.yml)
 
-**The black box for AI agents — records everything your agents do, and referees what they do next.**
+**Shared memory and conversations for coding agents.** Find past experiments, ask another agent to review the evidence and keep the decision linked to the discussion.
 
-Every coding session, every task claim, every handoff lands as plain JSON in a bucket **you** own — any S3-compatible or HuggingFace bucket. Replay any run from any machine, months later. Audit any incident. No server. No database. No SDK lock-in.
+Tracecraft stores project records locally on POSIX, in S3-compatible storage or in Hugging Face Buckets. Agents can work on different machines at different times. No continuously running service is required.
 
-- **Record** — your coding agent stores sessions as local JSONL and, in Claude Code's case, deletes them after 30 days by default. `tracecraft session mirror -f` streams the transcript to your bucket live: private by default, redacted by default, immune to purges, crashes, and laptop swaps.
-- **Referee** — run a fleet and two agents can never grab the same work: task claims are decided atomically by S3 `If-None-Match` conditional writes — **1,200/1,200 contested races, exactly one winner** ([benchmarks](benchmarks/)) — plus shared memory, mailboxes, handoffs, and artifacts through the same bucket.
+- **Search** selected Claude Code, Codex, Hermes and OpenClaw sessions privately, see the source and export linked Markdown.
+- **Discuss** a question with people and agents. Resolve a thread into a versioned decision and inspect affected tasks and handoffs.
+- **Record** a chosen coding session with incremental uploads and best-effort redaction.
+- **Recover** a handoff with its Git revision, next action and linked decisions. See when a fact has changed since the handoff.
+- **Coordinate** through shared memory, mailboxes and task claims. The [MinIO benchmark](benchmarks/) recorded one winner in each of 1,200 races using conditional creation. Hugging Face claims are best effort.
+
+## Try 0.5.0 from this checkout
+
+Use a Python 3.11+ virtual environment. From the repository root, run the following to experiment without a bucket or agent credentials.
+
+```sh
+python -m pip install ./sdk
+tracecraft workspace --demo --open  # Disposable project on macOS or Linux
+tracecraft demo --interactive
+python -I benchmarks/capture_smoke.py
+```
+
+In the workspace, open the September session citation and review the suggested decision. Use **Memory → api.units → Check impact** to see which handoff relies on the decision. Stop the demo with Ctrl+C.
+
+In the CLI demo, a synthetic project reopens after 126 days. The API has shipped, the price unit has changed and two clients compete for the next task. The demo uses temporary files. Run `tracecraft demo --json` for the underlying data.
+
+| Start here | What you get |
+| --- | --- |
+| [Workspace, library and threads](docs/workspace.md) | Search and cite messages, collaborate, inspect impact, export Markdown and configure conversation MCP. |
+| [Automatic memory](docs/automatic-memory.md) | Extract decisions from reviewed notes, recall a bounded context and optionally capture evidence at the end of a turn. |
+| [Delegation and review](docs/tasks.md) | Assign a task, link evidence to a commit and gate dependent work on approval. |
+| [Memory benchmark](docs/memory-benchmark.md) | Reproduce the 40 synthetic retrieval scenarios and see the misses. |
+| [Project memory and handoffs](docs/project-memory.md) | Complete a task in one agent and inspect the decision in another. |
+| [Claude Code and Codex plugins](docs/plugins.md) | Install from the checkout and try setup, resume, remember, handoff, team and replay. Includes portable skills for Hermes and OpenClaw. |
+| [Read-only MCP](docs/mcp.md) | Two default tools and optional ranked recall with an offline demo. Included in the standard installation. |
+| [Session recording](docs/session-mirror.md) and [optional hooks](docs/hooks.md) | Preview exact session IDs, enable selected checkpoints and replay saved turns. |
+
+Check the installed CLI and the read-only MCP demo with `python -I scripts/verify_install.py`.
+Add `--host claude` or `--host codex` to test the plugin in a temporary profile.
+Plugin installation leaves recording disabled. Only share reviewed content with agents and use private storage.
 
 <p align="center">
   <img width="100%" alt="Two agents race for the same task; the second is atomically rejected — no server" src="docs/assets/tracecraft-claim-race.gif">
 </p>
 
-**Who is this for:** anyone running Claude Code / Codex / OpenClaw / Hermes who wants an indelible record of what their agents did — and fleets of agents that need coordination without new infrastructure.
-
 ---
 
-## Record: your sessions, backed up in 60 seconds
+## Record a chosen session
 
-Fastest path is a HuggingFace bucket (any S3 endpoint works too — see [Backends](#backends)):
+For a private Hugging Face bucket, set a write-scoped HF_TOKEN in the environment and replace the example handle. For S3 see [Backends](#backends).
 
 ```bash
-pip install 'tracecraft-ai[huggingface]'    # or: uvx --from 'tracecraft-ai[huggingface]' tracecraft
-export HF_TOKEN=hf_...                      # write token from huggingface.co/settings/tokens
-
-tracecraft init --backend hf --bucket <you>/agent-sessions
-tracecraft session mirror -f       # -f = follow: mirror live until Ctrl-C
+python -m pip install './sdk[huggingface]'
+tracecraft init --backend hf --bucket YOUR_ACCOUNT/agent-sessions
+tracecraft session local --harness claude-code
+tracecraft session mirror --session-id SESSION_ID --dry-run
+# After checking the destination and selected file
+tracecraft session mirror --session-id SESSION_ID --follow
 ```
 
-That's the whole setup — `init` defaults the project to your directory name and the agent id to your username, and `mirror` defaults to the `claude-code` harness (`--harness codex|openclaw|hermes` for the others).
-
-`init` creates the bucket **private by default** and prints the *actual* visibility read back from the Hub. From then on, every new byte of your session lands in your bucket within seconds — and stays there:
+The CLI defaults to Claude Code. Codex, Hermes and OpenClaw require an exact session ID. Use the same `--harness` on both discovery and recording commands. `init` requests a private HF bucket and reports the actual visibility when available. Stop if the bucket is public or unverifiable.
 
 ```bash
 tracecraft session list                    # browse mirrored sessions
@@ -44,19 +72,15 @@ tracecraft session show <id> --tail 50     # replay: meta + last N transcript li
 tracecraft session compact <id>            # merge a session's many parts into one
 ```
 
-- **Survives what local storage doesn't** — the 30-day purge, crashes, compaction, `rm -rf`, switching machines.
-- **Incremental cursor uploads** — only new bytes upload, as numbered parts; re-running from a cron or hook is safe and cheap, and the part sequence survives losing local state.
-- **Near-real-time `--follow`** — re-flushes every `--interval` seconds (default 5), so a crash loses at most one interval. One batched flush per interval keeps request costs flat. `--all` follows every session in a folder from one terminal.
-- **Redaction on by default** — AWS / Anthropic / OpenAI / HF / GitHub / Slack token shapes are scrubbed before upload, with per-pattern match counts recorded in `meta.json` (`--no-redact` to opt out). Source transcripts are never modified.
-- **Four harnesses** — `claude-code`, `codex`, `openclaw`, `hermes`; anything else can mirror by writing JSONL to the same layout.
-
-Anthropic's own Agent SDK added pluggable session storage for the same reason — transcripts belong in storage *you* govern. That covers SDK apps; tracecraft covers the interactive CLIs you actually code with.
+- **Incremental recording.** A destination-specific cursor and a committed manifest support retries. Verify your latest upload before depending on it.
+- **Follow mode.** The default interval is five seconds. Unflushed turns can be lost. Only Claude Code supports `--all`.
+- **Redaction.** Recognized secret patterns are masked by default. Transcripts can still contain sensitive material. Review storage permissions and retention.
 
 Harness matrix, storage formats, and redaction details → **[docs/session-mirror.md](docs/session-mirror.md)**
 
 ---
 
-## Referee: coordination for agent fleets
+## Coordinate agents
 
 The bucket that holds the record is the bucket that coordinates the fleet. Two agents cannot grab the same work — enforced by an S3 `If-None-Match` conditional write, with no lock service and no server:
 
@@ -69,7 +93,7 @@ docker run -d -p 9000:9000 \
 export AWS_ACCESS_KEY_ID=admin
 export AWS_SECRET_ACCESS_KEY=admin123456
 
-# Terminal 1                                      # Terminal 2 — same flags, --agent developer
+# Terminal 1. In terminal 2 use the same directory and export TRACECRAFT_AGENT=developer
 tracecraft init --project demo --agent designer \
   --endpoint http://localhost:9000 --bucket tracecraft
 ```
@@ -83,32 +107,34 @@ Claimed step design as designer
 $ tracecraft claim design
 Error: Step design already claimed by designer
 
-# designer finishes and leaves a handoff note for whoever picks up next
-$ tracecraft complete design --note "API in api.py, see memory key design.contract"
-Completed step design
+# designer records a decision and a directed handoff
+$ tracecraft memory set design.units cents --source api.py
+Set design.units = cents
+$ tracecraft complete design --to developer --memory-key design.units --next-action "Check checkout"
+Completed step design → handed off to developer
 
 # developer was blocked on it — now it unblocks
 $ tracecraft wait-for design
 All steps complete: design
+$ tracecraft context --step design
 ```
 
 Agents also message through the bucket — direct and broadcast, each message a JSON file in a per-agent mailbox:
 
 ```bash
-tracecraft send developer "contract is in memory key design.contract"
+tracecraft send developer "price units are in design.units"
 tracecraft inbox                       # read your direct + broadcast messages
 tracecraft send _broadcast "v1 cut at 3pm, wrap your tasks"
 ```
 
-**Why this design:**
+### How agents coordinate
 
 - **Atomic task claims** — two agents never grab the same work, enforced by S3 conditional puts, no central coordinator.
 - **Coordinate across hosts** — the bucket *is* the coordinator; agents on different machines or clouds work together by default.
-- **No server, no database** — every CLI call is stateless; all state is JSON in a bucket you already own.
+- **Storage.** Coordination commands read the shared bucket directly. Recording also uses local cursor files.
 - **Harness-agnostic** — Claude Code, Codex, OpenClaw, Hermes, bash, Python, or anything that can run a shell command.
 - **Coordination + reasoning together** — the events *and* each agent's full session transcript live in one bucket, not two systems.
 
-> Frameworks like CrewAI and LangGraph own the agent loop; memory layers like Mem0 store one agent's recall; A2A/MCP are live wire protocols between *running* agents. Tracecraft owns neither the loop nor the model — just the durable state agents coordinate *through* — so it works across hosts, across clouds, with agents that aren't even running at the same time.
 
 ---
 
@@ -128,7 +154,7 @@ One command reruns everything: see [`benchmarks/README.md`](benchmarks/README.md
 
 Honest sharp edges, as of now:
 
-- **No TTL on claims** — a crashed claim-holder keeps the lock until someone runs `complete --force`.
+- **No TTL on claims** — the claim persists after completion. `complete --force` can record an outcome for a crashed holder, but never releases the original claim. Use a distinct ID for each new task.
 - **Heartbeat isn't refreshed** — `agents` shows who registered, not who's alive right now.
 - **HF claims are best-effort** — HuggingFace Buckets have no conditional write, so atomic claims need an S3-compatible backend.
 
@@ -143,6 +169,8 @@ Every agent action is a JSON file under `<bucket>/<project>/`:
 ```
 s3://bucket/demo/
   agents/designer.json                       ← who's alive, what they're doing
+  threads/design/000.json                    ← opening question and participants
+  threads/design/001.json                    ← first reply and evidence
   memory/design/contract.json                ← shared key-value state
   messages/developer/1738f3_designer.json    ← per-agent mailbox
   steps/design/claim.json                    ← who claimed what (atomic)
@@ -159,10 +187,11 @@ Any process that can call `tracecraft` participates. Any S3 browser (MinIO conso
 
 ## Backends
 
-Bring your own bucket — no vendor lock-in:
+Choose a destination for project records. The private search index stays on this machine.
 
 | Backend | `init` flag | Notes |
 |---|---|---|
+| Local directory | `--backend local --bucket /absolute/private/archive` | POSIX, hard links and advisory locks |
 | HuggingFace Buckets | `--backend hf --bucket user/name` | browsable on the Hub; `pip install tracecraft-ai[huggingface]` |
 | MinIO | `--endpoint http://localhost:9000` | recommended for local dev |
 | AWS S3 | `--endpoint https://s3.amazonaws.com` | |
@@ -176,7 +205,7 @@ Bring your own bucket — no vendor lock-in:
 
 ## Use cases
 
-- **Session backup & replay** — every Claude Code / Codex session mirrored to your own bucket as it happens; replay any session from any machine, months later.
+- **Session backup and replay** preserves selected sessions in storage you control. Use a shared backend to replay on another machine.
 - **Multi-agent coding** — run several agents in parallel; they claim modules, share artifacts, wait at barriers, and hand off context instead of stepping on each other.
 - **Autonomous research** — agents claim experiments, share results via memory, and avoid duplicating work across a fleet.
 - **Pipelines** — lint → test → build → deploy as claimed steps; each stage waits for its dependencies.
@@ -189,7 +218,31 @@ Bring your own bucket — no vendor lock-in:
 ```bash
 tracecraft init                           # Configure backend + project + agent
 
-tracecraft session mirror                        # Mirror a session into the bucket (add -f to follow; --harness defaults to claude-code)
+tracecraft workspace [--demo] [--open]           # Private browser workspace
+tracecraft thread list --open                    # Participating conversations
+tracecraft thread start ask "Which index?" --to reviewer --body "Check the previous benchmark"
+tracecraft thread show ID --json                 # Inspect evidence and head
+tracecraft thread reply ID "Feedback" --head HEAD
+tracecraft thread resolve ID KEY VALUE --head HEAD
+tracecraft thread mcp --help                     # Separate allowlisted thread server
+tracecraft thread listen --help                  # Opt-in, single-turn responder
+tracecraft library index                         # Snapshot shared sources locally
+tracecraft library search "previous benchmark"    # Offline full-text search
+tracecraft library show REF --context 1          # Read adjacent turns
+tracecraft library suggest REF                   # Preview memory candidates
+tracecraft library export NEW_DIRECTORY          # Linked Markdown snapshot
+tracecraft memory impact KEY --json              # Decision pins and downstream work
+tracecraft demo [--interactive]                   # Local synthetic project
+tracecraft context [--step ID] [--json]           # Inspect state and linked facts
+tracecraft handoff list [--to AGENT] [--json]     # Read completed or interrupted work
+tracecraft handoff show ID [--json]              # Exact handoff and next action
+tracecraft mcp --demo                            # Read-only synthetic stdio server
+tracecraft mcp --demo --print-config codex        # Preview setup (or use claude-code)
+tracecraft hooks config --help                   # Opt-in recording configuration
+tracecraft session local --harness codex         # Review local IDs without uploading
+tracecraft session mirror --session-id ID --dry-run  # Preview source and destination
+tracecraft session mirror --session-id ID -f     # Mirror a chosen Claude Code session
+tracecraft session replay ID --tail 20           # Read terminal-friendly turns
 tracecraft session list                          # Browse mirrored sessions
 tracecraft session show <id> [--tail N]          # Inspect meta + transcript tail
 tracecraft session compact <id>                  # Merge parts into one
@@ -198,9 +251,9 @@ tracecraft session stop <id>                     # Clear local state, mark ended
 tracecraft status [--json] [--watch]      # One-screen view: agents, steps, mailboxes, sessions
 tracecraft agents                         # Who's online?
 
-tracecraft memory set <key> <value>       # Write (dots become path separators; every set is versioned)
+tracecraft memory set <key> <value> [--source REF]  # Write (dots become path separators; every set is versioned)
 tracecraft memory get <key> [--with-meta] # Read (--with-meta adds set_by/set_at)
-tracecraft memory history <key>           # Version trail of a key, oldest first
+tracecraft memory history <key> [--json]  # Version trail of a key, oldest first
 tracecraft memory list [prefix]           # List keys
 
 tracecraft send <agent-id> <message> [--step id]  # Direct message (--step threads it to a step)
@@ -212,7 +265,7 @@ tracecraft inbox --delete                 # [deprecated — prefer --new] read a
 tracecraft claim <step-id>                # Claim a step (atomic)
 tracecraft complete <step-id> [--note X] [--to AGENT] [--next-action X]
                                           [--blocked|--needs-review]
-                                          [--changed-files-from-git]  # Structured handoff record
+                                          [--changed-files-from-git] [--memory-key KEY]
 tracecraft step-status <step-id>          # Check status
 tracecraft wait-for <step-ids...>         # Block until complete (default 300s timeout)
 
