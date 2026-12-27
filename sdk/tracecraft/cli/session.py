@@ -192,7 +192,7 @@ def mirror(
                 sample = harness.size(sess) if follow or all_sessions else None
                 if seen.get(sess.session_id) == (sess.path, sample):
                     continue
-                uploaded += mirror_once(
+                flushed = mirror_once(
                     store,
                     cfg,
                     harness,
@@ -203,6 +203,14 @@ def mirror(
                     state_dir=STATE_DIR,
                     allow_new_destination=allow_new_destination,
                 )
+                uploaded += bool(flushed)
+                # Hermes can return an empty delta after a transient SQLite
+                # failure. Do not suppress retries while its row ID is unchanged.
+                if flushed is None:
+                    if not follow:
+                        raise click.ClickException("Hermes delta unavailable. Retry this session.")
+                    click.echo("Hermes delta unavailable. Retrying next poll.", err=True)
+                    sample = None
                 seen[sess.session_id] = (sess.path, sample)
             if not follow and not all_sessions:
                 break
