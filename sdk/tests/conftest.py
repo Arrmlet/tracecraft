@@ -23,6 +23,8 @@ def isolated_client(monkeypatch, tmp_path_factory):
         "CODEX_HOME",
         "HERMES_HOME",
         "OPENCLAW_STATE_DIR",
+        "OPENCLAW_HOME",
+        "T3CODE_HOME",
         "HF_HOME",
         "HF_TOKEN",
         "HF_TOKEN_PATH",
