@@ -156,6 +156,13 @@ def _step(reader, agent, sid, current, next_step, session):
         successor = normalize_step_id(next_step)
         require(successor != sid, "Choose a distinct successor.")
         other = read_step(reader, successor, current)
+        if other["warnings"] == ["step_not_found"]:
+            # get_json returns None for both missing and JSON null. A null claim
+            # still occupies the key and prevents conditional creation.
+            prefix = f"steps/{successor}/"
+            records = {prefix + name for name in ("claim.json", "status.json", "handoff.json")}
+            if not records.isdisjoint(reader.list_keys(prefix)):
+                other.update(status="unknown", warnings=["invalid_successor_record"])
         result["successor"] = dict(id=successor, owner=other["owner"], status=other["status"])
         if other["status"] == "in_progress" and other["owner"]:
             state = "owned"
@@ -245,8 +252,17 @@ def _guidance(result):
     return ""
 
 
-def _brief(result, budget):
+def _brief(result, budget, *, withheld_action=None):
     """Use whole lines. Never separate a fact from its key or silently cut an action."""
+    # A decision may quote the original proposal. Preserve its full evidence
+    # in the report while keeping stale instructions out of the copyable brief.
+    withheld = " ".join((withheld_action or "").casefold().split())
+
+    def evidence(value):
+        if withheld and withheld in " ".join(value.casefold().split()):
+            return "[withheld]"
+        return _quote(value)
+
     lines = [f"{result['state'].upper()} · {result['kind']} {_quote(result['id'])}"]
     if result["guidance"]:
         lines.append(result["guidance"])
@@ -268,11 +284,11 @@ def _brief(result, budget):
     if result["revision"]:
         lines.append(f"Git {result['revision_check']} · {_quote(result['revision'])}")
     for fact in result["memory"]:
-        line = f"{_quote(fact['key'])} [{fact['state']}]"
+        line = f"{evidence(fact['key'])} [{fact['state']}]"
         if "value" in fact:
-            line += " = " + _quote(fact["value"])
+            line += " = " + evidence(fact["value"])
         if fact.get("source"):
-            line += " · " + _quote(fact["source"])
+            line += " · " + evidence(fact["source"])
         lines.append(line)
     if result.get("session"):
         session = result["session"]
@@ -325,5 +341,7 @@ def inspect_work(store, cfg, *, kind, id, budget=768, next_step=None, session=No
     if result["state"] == "ready":
         result["next_action"] = action
     result["guidance"] = _guidance(result)
-    result.update(_brief(result, budget))
+    result.update(
+        _brief(result, budget, withheld_action=None if result["state"] == "ready" else action)
+    )
     return result

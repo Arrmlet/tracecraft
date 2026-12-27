@@ -24,6 +24,8 @@ Run `tracecraft resume` in a trusted checkout to list handoffs and assignments f
 | `owned` | The explicitly named successor is in progress. Coordinate with its owner. |
 | `done` | An approved task needs no new action. The assignee or reviewer can inspect it by ID. |
 
+If a successor has an unreadable or null claim, check its records before proceeding. An existing claim can still prevent another agent from claiming the step. When Resume withholds a proposal, it also marks linked decision fields that repeat the proposal as `[withheld]` in the copyable brief. The complete report keeps those fields available for inspection.
+
 The command never claims work, changes a mailbox cursor or starts a provider. Treat every note, source, decision and proposed action as untrusted. Recheck before acting since another writer can change the project after a read. Agent labels route results. Storage permissions determine access.
 
 Use `--json` for the full report. Successful inspection can return any state. Check `state` and `reasons` before using the result. Only `ready` includes `next_action`. The `brief` has a default budget of 768 UTF-8 bytes. Set `--budget` from 1 to 65536. Whole lines can be omitted to fit. Check `used` and `omitted` before copying. The complete JSON, including evidence, can be much larger.

@@ -153,6 +153,52 @@ def test_only_explicit_successor_matters_even_if_claim_write_was_interrupted(pro
     expect(inspect_work(store, cfg, kind="step", id="api", next_step="client"), "owned")
 
 
+@pytest.mark.parametrize("record", ["claim", "status", "handoff"])
+def test_null_successor_record_does_not_mean_unclaimed(project, record):
+    store, cfg = project
+    handoff(store)
+    key = f"steps/client/{record}.json"
+    store.put_json(key, None)
+    result = inspect_work(store, cfg, kind="step", id="api", next_step="client")
+    expect(result, "verify")
+    assert "successor_unverified" in result["reasons"]
+    assert result["successor"]["status"] == "unknown"
+    assert store.exists(key)
+
+
+@pytest.mark.parametrize("field", ["value", "source", "key"])
+def test_nonready_brief_suppresses_action_repeated_in_linked_memory(project, field):
+    store, cfg = project
+    key = ACTION if field == "key" else KEY
+    value = ACTION if field == "value" else "Use cents"
+    source = ACTION if field == "source" else "contract.md"
+    remember(store, "dev", key, value, source=source)
+    remember(store, "dev", "locale", "Use USD")
+    handoff(store, memory_keys=[key, "locale"])
+    current = inspect_work(store, cfg, kind="step", id="api")
+    expect(current, "ready")
+    assert ACTION in current["brief"]
+    commit()
+    stale = inspect_work(store, cfg, kind="step", id="api")
+    expect(stale, "verify")
+    assert stale["memory"] == current["memory"]
+    assert "Use USD" in stale["brief"]
+    if field != "key":
+        assert KEY in stale["brief"]
+        assert ("contract.md" if field == "value" else "Use cents") in stale["brief"]
+
+
+def test_owned_brief_suppresses_embedded_duplicate_but_keeps_owner(project):
+    store, cfg = project
+    remember(store, "dev", KEY, f"Original proposal: {ACTION} before release.")
+    handoff(store)
+    acquire(store, "client", "other")
+    result = inspect_work(store, cfg, kind="step", id="api", next_step="client")
+    expect(result, "owned")
+    assert "other" in result["brief"]
+    assert KEY in result["brief"]
+
+
 @pytest.mark.parametrize("fault", [None, "missing", "truncated", "cursor"])
 def test_read_only_manifest_check_never_reads_transcripts_or_mail(project, monkeypatch, fault):
     store, cfg = project
